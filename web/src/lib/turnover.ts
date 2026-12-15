@@ -1,4 +1,5 @@
 import type { Timelines } from '../data/types';
+import { isStorefront } from './storefront';
 
 /** Height of each half of the strip: arrival bars grow up from the baseline, departure bars down. */
 export const TURNOVER_HALF_HEIGHT_PX = 22;
@@ -8,14 +9,21 @@ export type TurnoverRow = { year: number; arrivals: number; departures: number }
 /**
  * Tenants registered and closed per year, one zero-filled row for every year from `firstYear` to `lastYear`.
  * Same rules as the building year codes in docs/bundle-contract.md: an arrival has `start === year`, a
- * departure has `end === year`, and administratively closed rows (dates unclear) count for neither.
+ * departure has `end === year`, and administratively closed rows (dates unclear) count for neither. With
+ * `storefrontOnly`, rows that are not storefronts count for neither either.
  */
-export function turnoverByYear(timelines: Timelines, firstYear: number, lastYear: number): TurnoverRow[] {
+export function turnoverByYear(
+  timelines: Timelines,
+  firstYear: number,
+  lastYear: number,
+  storefrontOnly = false,
+): TurnoverRow[] {
   const rows: TurnoverRow[] = [];
   for (let year = firstYear; year <= lastYear; year += 1) rows.push({ year, arrivals: 0, departures: 0 });
   for (const tenants of Object.values(timelines)) {
-    for (const { start, end, status } of tenants) {
-      if (status === 'closed_unknown') continue;
+    for (const tenant of tenants) {
+      const { start, end, status } = tenant;
+      if (status === 'closed_unknown' || (storefrontOnly && !isStorefront(tenant))) continue;
       const arrival = start === null ? undefined : rows[start - firstYear];
       if (arrival) arrival.arrivals += 1;
       const departure = end === null ? undefined : rows[end - firstYear];

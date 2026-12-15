@@ -61,7 +61,7 @@ const layerCall = (map: InstanceType<typeof mocks.MockMap>, id: string) =>
 function renderMap(props: Partial<React.ComponentProps<typeof MapView>> = {}) {
   const onSelect = vi.fn();
   const view = render(
-    <MapView buildings={buildings} year={2020} selectedId={null} onSelect={onSelect} {...props} />,
+    <MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId={null} onSelect={onSelect} {...props} />,
   );
   return { ...view, onSelect, map: lastMap() };
 }
@@ -193,7 +193,7 @@ describe('MapView', () => {
   it('only swaps the paint expressions when the year changes', () => {
     const { map, rerender, onSelect } = renderMap({ year: 2020 });
     map.emit('load');
-    rerender(<MapView buildings={buildings} year={2018} selectedId={null} onSelect={onSelect} />);
+    rerender(<MapView buildings={buildings} year={2018} storefrontOnly={false} selectedId={null} onSelect={onSelect} />);
     expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-color', fillColorExpression(2018));
     expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-opacity', fillOpacityExpression(2018));
     expect(mocks.MockMap.instances).toHaveLength(1);
@@ -202,9 +202,86 @@ describe('MapView', () => {
     expect(map.remove).not.toHaveBeenCalled();
   });
 
+  describe('storefront filter', () => {
+    // What the map reads for a year: the storefront code, or the all-registrations code when a building has none.
+    const storefrontCode = (year: number) => ['coalesce', ['get', `s${year}`], ['get', `y${year}`]];
+    const allCode = (year: number) => ['get', `y${year}`];
+    /** The expression input (the property the colors are chosen from) of every paint call for one property. */
+    const inputsPainted = (map: ReturnType<typeof lastMap>, property: string) =>
+      map.setPaintProperty.mock.calls
+        .filter(([, name]) => name === property)
+        .map(([, , expression]) => (expression as unknown[])[1]);
+    const rerenderWith = (
+      rerender: (ui: React.ReactElement) => void,
+      onSelect: () => void,
+      storefrontOnly: boolean,
+      year = 2020,
+    ) =>
+      rerender(
+        <MapView buildings={buildings} year={year} storefrontOnly={storefrontOnly} selectedId={null} onSelect={onSelect} />,
+      );
+
+    it('adds the fill layer reading the storefront codes when it starts on', () => {
+      const { map } = renderMap({ year: 2021, storefrontOnly: true });
+      map.emit('load');
+      expect(layerCall(map, 'buildings-fill')).toMatchObject({
+        paint: {
+          'fill-color': fillColorExpression(2021, true),
+          'fill-opacity': fillOpacityExpression(2021, true),
+        },
+      });
+      const paint = (layerCall(map, 'buildings-fill') as { paint: Record<string, unknown[]> }).paint;
+      expect(paint['fill-color']?.[1]).toEqual(storefrontCode(2021));
+      expect(paint['fill-opacity']?.[1]).toEqual(storefrontCode(2021));
+    });
+
+    it('swaps both paint expressions when the filter changes, without touching the source', () => {
+      const { map, rerender, onSelect } = renderMap({ year: 2020, storefrontOnly: false });
+      map.emit('load');
+      rerenderWith(rerender, onSelect, true);
+      expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-color', fillColorExpression(2020, true));
+      expect(map.setPaintProperty).toHaveBeenCalledWith(
+        'buildings-fill',
+        'fill-opacity',
+        fillOpacityExpression(2020, true),
+      );
+      expect(inputsPainted(map, 'fill-color')).toEqual([storefrontCode(2020)]);
+      expect(inputsPainted(map, 'fill-opacity')).toEqual([storefrontCode(2020)]);
+      rerenderWith(rerender, onSelect, false);
+      expect(inputsPainted(map, 'fill-color')).toEqual([storefrontCode(2020), allCode(2020)]);
+      expect(inputsPainted(map, 'fill-opacity')).toEqual([storefrontCode(2020), allCode(2020)]);
+      expect(map.setPaintProperty).toHaveBeenCalledTimes(4);
+      // Same map, same sources: nothing is reloaded or recomputed.
+      expect(mocks.MockMap.instances).toHaveLength(1);
+      expect(map.addSource).toHaveBeenCalledTimes(2);
+      expect(map.removeSource).not.toHaveBeenCalled();
+      expect(map.remove).not.toHaveBeenCalled();
+    });
+
+    it('keeps the filter when the year changes afterwards', () => {
+      const { map, rerender, onSelect } = renderMap({ year: 2020, storefrontOnly: true });
+      map.emit('load');
+      rerenderWith(rerender, onSelect, true, 2018);
+      expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-color', fillColorExpression(2018, true));
+      expect(inputsPainted(map, 'fill-color')).toEqual([storefrontCode(2018)]);
+    });
+
+    it('does not touch layers for a filter change before the style has loaded, then loads with it', () => {
+      const { map, rerender, onSelect } = renderMap({ storefrontOnly: false });
+      rerenderWith(rerender, onSelect, true);
+      expect(map.setPaintProperty).not.toHaveBeenCalled();
+      map.emit('load');
+      expect(layerCall(map, 'buildings-fill')).toMatchObject({
+        paint: { 'fill-color': fillColorExpression(2020, true) },
+      });
+      const paint = (layerCall(map, 'buildings-fill') as { paint: Record<string, unknown[]> }).paint;
+      expect(paint['fill-color']?.[1]).toEqual(storefrontCode(2020));
+    });
+  });
+
   it('does not touch layers for a year change before the style has loaded', () => {
     const { map, rerender, onSelect } = renderMap({ year: 2020 });
-    rerender(<MapView buildings={buildings} year={2018} selectedId={null} onSelect={onSelect} />);
+    rerender(<MapView buildings={buildings} year={2018} storefrontOnly={false} selectedId={null} onSelect={onSelect} />);
     expect(map.setPaintProperty).not.toHaveBeenCalled();
     map.emit('load');
     expect(layerCall(map, 'buildings-fill')).toMatchObject({
@@ -215,10 +292,10 @@ describe('MapView', () => {
   it('moves the outline and its casing when the selection changes', () => {
     const { map, rerender, onSelect } = renderMap();
     map.emit('load');
-    rerender(<MapView buildings={buildings} year={2020} selectedId="b1" onSelect={onSelect} />);
+    rerender(<MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId="b1" onSelect={onSelect} />);
     expect(map.setFilter).toHaveBeenCalledWith('buildings-outline', selectedOutlineFilter('b1'));
     expect(map.setFilter).toHaveBeenCalledWith('buildings-outline-casing', selectedOutlineFilter('b1'));
-    rerender(<MapView buildings={buildings} year={2020} selectedId={null} onSelect={onSelect} />);
+    rerender(<MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId={null} onSelect={onSelect} />);
     expect(map.setFilter).toHaveBeenCalledWith('buildings-outline', selectedOutlineFilter(null));
     expect(map.setFilter).toHaveBeenCalledWith('buildings-outline-casing', selectedOutlineFilter(null));
   });
@@ -523,8 +600,8 @@ describe('MapView', () => {
     it('does not move when the selection changes from outside the map', () => {
       const { map, rerender, onSelect } = renderMap();
       map.emit('load');
-      rerender(<MapView buildings={buildings} year={2020} selectedId="b1" onSelect={onSelect} />);
-      rerender(<MapView buildings={buildings} year={2020} selectedId={null} onSelect={onSelect} />);
+      rerender(<MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId="b1" onSelect={onSelect} />);
+      rerender(<MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId={null} onSelect={onSelect} />);
       expect(map.easeTo).not.toHaveBeenCalled();
     });
 

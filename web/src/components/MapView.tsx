@@ -26,6 +26,8 @@ import {
 type Props = {
   buildings: BuildingCollection;
   year: number;
+  /** Colors the buildings by their storefront-only codes instead of the all-registrations codes. */
+  storefrontOnly: boolean;
   selectedId: string | null;
   onSelect: (id: string | null) => void;
 };
@@ -33,15 +35,15 @@ type Props = {
 /** Whether the primary input can hover. jsdom has no matchMedia, so tests default to true. */
 const canHover = () => typeof window.matchMedia !== 'function' || window.matchMedia('(hover: hover)').matches;
 
-export function MapView({ buildings, year, selectedId, onSelect }: Props) {
+export function MapView({ buildings, year, storefrontOnly, selectedId, onSelect }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   /** The map once its style has loaded and the building layers exist; null before and after. */
   const readyMap = useRef<MapLibreMap | null>(null);
   /** Newest props, so the long-lived map callbacks never act on stale ones. */
-  const latest = useRef({ year, selectedId, onSelect });
+  const latest = useRef({ year, storefrontOnly, selectedId, onSelect });
 
   useEffect(() => {
-    latest.current = { year, selectedId, onSelect };
+    latest.current = { year, storefrontOnly, selectedId, onSelect };
   });
 
   useEffect(() => {
@@ -64,7 +66,7 @@ export function MapView({ buildings, year, selectedId, onSelect }: Props) {
 
     map.on('load', () => {
       if (disposed) return;
-      const { year: currentYear, selectedId: currentId } = latest.current;
+      const { year: currentYear, storefrontOnly: currentStorefrontOnly, selectedId: currentId } = latest.current;
       // The coverage outline goes in first, so every building layer is drawn over it.
       const coverage = collectionBounds(buildings);
       if (coverage) {
@@ -72,7 +74,7 @@ export function MapView({ buildings, year, selectedId, onSelect }: Props) {
         map.addLayer(coverageLayer());
       }
       map.addSource(SOURCE_ID, { type: 'geojson', data: buildings, promoteId: 'id' });
-      map.addLayer(fillLayer(currentYear));
+      map.addLayer(fillLayer(currentYear, currentStorefrontOnly));
       // Under the selection casing, so a selected building keeps its outline on top.
       map.addLayer(hoverLayer(null));
       map.addLayer(outlineCasingLayer(currentId));
@@ -131,13 +133,14 @@ export function MapView({ buildings, year, selectedId, onSelect }: Props) {
     };
   }, [buildings]);
 
-  // Changing the year only swaps the paint expressions; the source is never reloaded.
+  // Changing the year or the storefront filter only swaps the paint expressions, which read another property of
+  // the same features; the source is never reloaded.
   useEffect(() => {
     const map = readyMap.current;
     if (!map) return;
-    map.setPaintProperty(FILL_LAYER_ID, 'fill-color', fillColorExpression(year));
-    map.setPaintProperty(FILL_LAYER_ID, 'fill-opacity', fillOpacityExpression(year));
-  }, [year]);
+    map.setPaintProperty(FILL_LAYER_ID, 'fill-color', fillColorExpression(year, storefrontOnly));
+    map.setPaintProperty(FILL_LAYER_ID, 'fill-opacity', fillOpacityExpression(year, storefrontOnly));
+  }, [year, storefrontOnly]);
 
   useEffect(() => {
     const map = readyMap.current;

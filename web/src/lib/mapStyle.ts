@@ -1,4 +1,5 @@
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
+import { yearCodeProperty } from './storefront';
 import { yearProperty } from './years';
 
 export const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
@@ -41,11 +42,20 @@ const CHANGED_OPACITY = 0.85;
 /** Also the opacity of the legend's "No change" swatch, so the legend looks like the map. */
 export const UNCHANGED_OPACITY = 0.35;
 
+/**
+ * The year code the fill is chosen from. With `storefrontOnly` it is the building's `s<year>` code, and a building
+ * that has none (data from before M3) falls back to its `y<year>` code, so the map never goes blank.
+ */
+function yearCodeExpression(year: number, storefrontOnly: boolean): ExpressionSpecification {
+  const code: ExpressionSpecification = ['get', yearCodeProperty(year, storefrontOnly)];
+  return storefrontOnly ? ['coalesce', code, ['get', yearProperty(year)]] : code;
+}
+
 /** Fill color from the year code: 1 teal, 2 coral, 3 amber, anything else slate. */
-export function fillColorExpression(year: number): ExpressionSpecification {
+export function fillColorExpression(year: number, storefrontOnly = false): ExpressionSpecification {
   return [
     'match',
-    ['get', yearProperty(year)],
+    yearCodeExpression(year, storefrontOnly),
     1,
     CHANGE_COLORS.arrivals,
     2,
@@ -57,8 +67,8 @@ export function fillColorExpression(year: number): ExpressionSpecification {
 }
 
 /** Buildings with a change in the year are far more opaque than unchanged ones. */
-export function fillOpacityExpression(year: number): ExpressionSpecification {
-  return ['match', ['get', yearProperty(year)], [1, 2, 3], CHANGED_OPACITY, UNCHANGED_OPACITY];
+export function fillOpacityExpression(year: number, storefrontOnly = false): ExpressionSpecification {
+  return ['match', yearCodeExpression(year, storefrontOnly), [1, 2, 3], CHANGED_OPACITY, UNCHANGED_OPACITY];
 }
 
 /** Layer filter that matches only the building with this id (nothing when null). */

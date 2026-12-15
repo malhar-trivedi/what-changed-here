@@ -42,6 +42,8 @@ const NO_TENANTS: readonly Tenant[] = [];
 function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) {
   const [year, setYear] = useState(() => initialYear(meta));
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Landlords, unit-level and building-name registrations are hidden until asked for.
+  const [storefrontOnly, setStorefrontOnly] = useState(true);
   // The invitation to click stays until the first building has been picked, then never returns.
   const [everSelected, setEverSelected] = useState(false);
   const handleSelect = useCallback((id: string | null) => {
@@ -49,8 +51,8 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
     if (id !== null) setEverSelected(true);
   }, []);
   const turnover = useMemo(
-    () => turnoverByYear(timelines, meta.first_year, meta.last_year),
-    [timelines, meta.first_year, meta.last_year],
+    () => turnoverByYear(timelines, meta.first_year, meta.last_year, storefrontOnly),
+    [timelines, meta.first_year, meta.last_year, storefrontOnly],
   );
   // The strip is mouse-only and hidden from screen readers, so the slider says the selected year's counts itself.
   const selectedRow = turnover.find((row) => row.year === year);
@@ -67,14 +69,26 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
 
   return (
     <div className="app">
-      <MapView buildings={buildings} year={year} selectedId={selectedId} onSelect={handleSelect} />
+      <MapView
+        buildings={buildings}
+        year={year}
+        storefrontOnly={storefrontOnly}
+        selectedId={selectedId}
+        onSelect={handleSelect}
+      />
       <h1 className="app-title">What Changed Here</h1>
       {!everSelected && (
         <p className="map-hint" role="note" data-testid="map-hint">
           Click a building to see who was registered there.
         </p>
       )}
-      <Legend year={year} area={meta.area} selectedId={selectedId} />
+      <Legend
+        year={year}
+        area={meta.area}
+        selectedId={selectedId}
+        storefrontOnly={storefrontOnly}
+        onStorefrontOnlyChange={setStorefrontOnly}
+      />
       <div className="bottom-stack">
         {selectedId !== null && (
           <BuildingPanel
@@ -83,6 +97,8 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
             year={year}
             firstYear={meta.first_year}
             lastYear={meta.last_year}
+            storefrontOnly={storefrontOnly}
+            onShowAll={() => setStorefrontOnly(false)}
             onClose={() => setSelectedId(null)}
           />
         )}

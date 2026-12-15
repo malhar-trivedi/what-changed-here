@@ -108,6 +108,37 @@ describe('fillOpacityExpression', () => {
   });
 });
 
+describe('the storefront-only expressions', () => {
+  it('color from s<year>, falling back to y<year> for a building that has no storefront code', () => {
+    expect(fillColorExpression(2020, true)).toEqual([
+      'match',
+      ['coalesce', ['get', 's2020'], ['get', 'y2020']],
+      1,
+      '#2BB3A3',
+      2,
+      '#E8663D',
+      3,
+      '#E0A030',
+      '#6E8388',
+    ]);
+  });
+
+  it('set the opacity from s<year>, falling back to y<year> in the same way', () => {
+    expect(fillOpacityExpression(2021, true)).toEqual([
+      'match',
+      ['coalesce', ['get', 's2021'], ['get', 'y2021']],
+      [1, 2, 3],
+      0.85,
+      0.35,
+    ]);
+  });
+
+  it('read y<year> alone when every registration is shown', () => {
+    expect(fillColorExpression(2020, false)).toEqual(fillColorExpression(2020));
+    expect(fillOpacityExpression(2020, false)).toEqual(fillOpacityExpression(2020));
+  });
+});
+
 describe('selectedOutlineFilter', () => {
   it('matches the selected building id', () => {
     expect(selectedOutlineFilter('abc')).toEqual(['==', ['get', 'id'], 'abc']);

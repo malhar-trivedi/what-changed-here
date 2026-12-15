@@ -57,6 +57,28 @@ describe('dark panels', () => {
   });
 });
 
+describe('storefront switch', () => {
+  /** The declarations of the first rule whose selector is exactly `selector`. */
+  const rule = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[}/])\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+  };
+
+  it('has a 44 px tall hit area', () => {
+    expect(rule('.storefront-switch')).toMatch(/min-height:\s*44px/);
+  });
+
+  it('is the accent color when on, from the theme tokens', () => {
+    expect(rule(".storefront-switch[aria-checked='true'] .switch-track")).toMatch(/background:\s*var\(--accent\)/);
+  });
+
+  it('adds no rules for phones: every phone block leaves it alone', () => {
+    const phoneBlocks = [...css.matchAll(/@media \(max-width: 639px\) \{([\s\S]*?)\n\}/g)].map((match) => match[1] ?? '');
+    expect(phoneBlocks.length).toBeGreaterThan(0);
+    for (const block of phoneBlocks) expect(block).not.toMatch(/storefront|switch-|hidden-note|tenant-note|legend-caption/);
+  });
+});
+
 describe('page shell', () => {
   const html = readFileSync(join(import.meta.dirname, '..', 'index.html'), 'utf8');
 

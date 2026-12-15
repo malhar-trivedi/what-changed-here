@@ -19,8 +19,11 @@ const steady = (name: string, overrides: Partial<Tenant> = {}) => tenant({ name,
 /** Not active in 2020: it starts later. */
 const later = (name: string, overrides: Partial<Tenant> = {}) => tenant({ name, start: 2024, ...overrides });
 
+/** The storefront filter is off in the panel's older tests, so every tenant shows. */
+const noFilter = { storefrontOnly: false, onShowAll: () => {} };
+
 const renderPanel = (tenants: Tenant[], year = 2020, onClose: () => void = () => {}) =>
-  render(<BuildingPanel tenants={tenants} year={year} firstYear={2014} lastYear={2026} onClose={onClose} />);
+  render(<BuildingPanel tenants={tenants} year={year} firstYear={2014} lastYear={2026} onClose={onClose} {...noFilter} />);
 
 const rows = () => screen.getAllByRole('listitem');
 const activeRows = () => within(screen.getByTestId('active-list')).getAllByRole('listitem');
@@ -63,7 +66,7 @@ describe('BuildingPanel', () => {
     it('moves the year mark with the selected year', () => {
       const { rerender } = renderPanel([steady('A')], 2020);
       expect(screen.getByTestId('years-mark')).toHaveStyle({ left: '50%' });
-      rerender(<BuildingPanel tenants={[steady('A')]} year={2014} firstYear={2014} lastYear={2026} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={[steady('A')]} year={2014} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
       expect(screen.getByTestId('years-mark')).toHaveStyle({ left: '3.85%' });
     });
   });
@@ -234,7 +237,7 @@ describe('BuildingPanel', () => {
       const { rerender } = renderPanel(tenants, 2019);
       expect(activeNames()).toEqual(['No start']);
       expect(within(activeRows()[0] as HTMLElement).getByTestId('badge-closed')).toBeInTheDocument();
-      rerender(<BuildingPanel tenants={tenants} year={2018} firstYear={2014} lastYear={2026} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={tenants} year={2018} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
       expect(screen.getByText('Nothing registered here in 2018.')).toBeInTheDocument();
     });
 
@@ -346,7 +349,7 @@ describe('BuildingPanel', () => {
       fireEvent.click(toggle());
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
 
-      rerender(<BuildingPanel tenants={tenants} year={2016} firstYear={2014} lastYear={2026} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={tenants} year={2016} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
       expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
       expect(toggle()).toHaveAttribute('aria-expanded', 'false');
       expect(toggle()).toHaveTextContent(/^Show 3 other records$/);
@@ -360,7 +363,7 @@ describe('BuildingPanel', () => {
       fireEvent.click(toggle());
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
 
-      rerender(<BuildingPanel tenants={[steady('Elsewhere'), later('Not yet')]} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={[steady('Elsewhere'), later('Not yet')]} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
       expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
       expect(toggle()).toHaveTextContent(/^Show 1 other record$/);
     });
@@ -368,8 +371,120 @@ describe('BuildingPanel', () => {
     it('stays expanded when the same building and year render again', () => {
       const { rerender } = renderPanel(tenants, 2020);
       fireEvent.click(toggle());
-      rerender(<BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
+    });
+  });
+
+  describe('storefront filter', () => {
+    const landlord = (name: string, overrides: Partial<Tenant> = {}) => steady(name, { storefront: false, ...overrides });
+    const renderFiltered = (tenants: Tenant[], props: { onShowAll?: () => void; year?: number } = {}) =>
+      render(
+        <BuildingPanel
+          tenants={tenants}
+          year={props.year ?? 2020}
+          firstYear={2014}
+          lastYear={2026}
+          storefrontOnly
+          onShowAll={props.onShowAll ?? (() => {})}
+          onClose={() => {}}
+        />,
+      );
+    const hiddenNote = () => screen.queryByText(/non-storefront registrations? hidden\./);
+
+    it('lists only the storefronts and counts only them in the header', () => {
+      renderFiltered([steady('Cafe'), landlord('Holdings LLC'), steady('Gym'), later('Future Shop')]);
+      expect(activeNames()).toEqual(['Cafe', 'Gym']);
+      expect(screen.getByText('2 active in 2020 · 3 in all')).toHaveClass('tenant-count');
+    });
+
+    it('treats a tenant without the storefront field as a storefront', () => {
+      renderFiltered([steady('Old data')]);
+      expect(activeNames()).toEqual(['Old data']);
+      expect(hiddenNote()).not.toBeInTheDocument();
+    });
+
+    it('says how many registrations are hidden, with a Show all button that asks to switch the filter off', () => {
+      const onShowAll = vi.fn();
+      renderFiltered([steady('Cafe'), landlord('Holdings LLC'), landlord('1801 Mission Partners')], { onShowAll });
+      const note = screen.getByText('2 non-storefront registrations hidden.');
+      expect(note.parentElement).toHaveClass('hidden-note');
+      const button = within(note.parentElement as HTMLElement).getByRole('button', { name: 'Show all' });
+      expect(button).toHaveAttribute('type', 'button');
+      expect(onShowAll).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      expect(onShowAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('says registration, not registrations, for one', () => {
+      renderFiltered([steady('Cafe'), landlord('Holdings LLC')]);
+      expect(screen.getByText('1 non-storefront registration hidden.')).toBeInTheDocument();
+    });
+
+    it('has no note and no Show all when nothing is hidden', () => {
+      renderFiltered([steady('Cafe'), steady('Gym')]);
+      expect(hiddenNote()).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument();
+    });
+
+    it('still offers Show all for a building of non-storefronts only', () => {
+      renderFiltered([landlord('Holdings LLC'), landlord('Unit 4')]);
+      expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+      expect(screen.getByText('0 active in 2020 · 0 in all')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Show all' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /other record/ })).not.toBeInTheDocument();
+    });
+
+    it('leaves the hidden tenants out of the other records too', () => {
+      renderFiltered([steady('Cafe'), later('Future Shop'), landlord('Past Holdings', { start: 2010, end: 2015, status: 'closed' })]);
+      expect(screen.getByRole('button', { name: 'Show 1 other record' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Show 1 other record' }));
+      expect(within(screen.getByTestId('other-list')).getAllByRole('listitem').map((row) => nameOf(row))).toEqual(['Future Shop']);
+    });
+
+    it('heads the panel with a storefront address while the others are hidden, and falls back to any address', () => {
+      const unit = '2534 MISSION ST #4 San Francisco CA 94110';
+      const street = '2534 MISSION ST San Francisco CA 94110';
+      const { unmount } = renderFiltered([landlord('Unit 4', { address: unit, start: 2010 }), steady('Cafe', { address: street })]);
+      expect(screen.getByRole('heading', { name: street })).toBeInTheDocument();
+      unmount();
+      renderFiltered([landlord('Unit 4', { address: unit })]);
+      expect(screen.getByRole('heading', { name: unit })).toBeInTheDocument();
+    });
+
+    it('shows every tenant, and no note, when the filter is off', () => {
+      renderPanel([steady('Cafe'), landlord('Holdings LLC')]);
+      expect(activeNames()).toEqual(['Cafe', 'Holdings LLC']);
+      expect(screen.getByText('2 active in 2020 · 2 in all')).toBeInTheDocument();
+      expect(hiddenNote()).not.toBeInTheDocument();
+    });
+
+    it('collapses the open other records when the filter changes', () => {
+      const tenants = [steady('Cafe'), later('Future Shop'), landlord('Holdings LLC')];
+      const panel = (storefrontOnly: boolean) => (
+        <BuildingPanel
+          tenants={tenants}
+          year={2020}
+          firstYear={2014}
+          lastYear={2026}
+          storefrontOnly={storefrontOnly}
+          onShowAll={() => {}}
+          onClose={() => {}}
+        />
+      );
+      const { rerender } = render(panel(true));
+      fireEvent.click(screen.getByRole('button', { name: 'Show 1 other record' }));
+      expect(screen.getByTestId('other-list')).toBeInTheDocument();
+
+      rerender(panel(false));
+      expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
+      expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+      expect(toggle()).toHaveTextContent('Show 1 other record');
+    });
+
+    it('shows the place status note on a tenant Overture lists as permanently closed', () => {
+      renderFiltered([steady('Ghost Cafe', { place: 'p1', place_status: 'permanently_closed' })]);
+      expect(screen.getByText('Overture lists this place as permanently closed.')).toBeInTheDocument();
     });
   });
 

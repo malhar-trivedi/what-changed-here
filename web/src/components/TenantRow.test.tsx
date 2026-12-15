@@ -98,3 +98,36 @@ describe('TenantRow years track', () => {
     expect(screen.getByTestId('years-track')).toBeInTheDocument();
   });
 });
+
+describe('TenantRow place status note', () => {
+  const note = 'Overture lists this place as permanently closed.';
+
+  it('says so under the detail line when the registry has the business open but Overture lists the place as permanently closed', () => {
+    renderRow(tenant({ start: 2015, place: 'p1', place_status: 'permanently_closed' }));
+    expect(screen.getByTestId('tenant-note')).toHaveTextContent(new RegExp(`^${note}$`));
+    const detail = screen.getByTestId('tenant-detail');
+    expect(detail.compareDocumentPosition(screen.getByTestId('tenant-note')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('is also shown on a muted row', () => {
+    renderRow(tenant({ start: 2024, place: 'p1', place_status: 'permanently_closed' }), { muted: true });
+    expect(screen.getByText(note)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['closed', tenant({ status: 'closed', start: 2015, end: 2018 })],
+    ['administratively closed', tenant({ status: 'closed_unknown', start: 2015 })],
+  ])('is absent for a tenant that is %s, however the place is listed', (_label, closed) => {
+    renderRow({ ...closed, place: 'p1', place_status: 'permanently_closed' });
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['an open place', { place: 'p1', place_status: 'open' as const }],
+    ['a place with no status', { place: 'p1', place_status: null }],
+    ['no place status at all', {}],
+  ])('is absent when the tenant has %s', (_label, overrides) => {
+    renderRow(tenant({ start: 2015, ...overrides }));
+    expect(screen.queryByTestId('tenant-note')).not.toBeInTheDocument();
+  });
+});

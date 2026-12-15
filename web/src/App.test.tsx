@@ -6,6 +6,7 @@ import { PLAYBACK_INTERVAL_MS } from './lib/playback';
 vi.mock('./components/MapView', () => ({
   MapView: (props: {
     year: number;
+    storefrontOnly: boolean;
     selectedId: string | null;
     buildings: { features: unknown[] };
     onSelect: (id: string | null) => void;
@@ -13,6 +14,7 @@ vi.mock('./components/MapView', () => ({
     <div
       data-testid="map"
       data-year={props.year}
+      data-storefront-only={String(props.storefrontOnly)}
       data-selected={props.selectedId ?? ''}
       data-features={props.buildings.features.length}
     >
@@ -101,13 +103,14 @@ const files: Record<string, unknown> = {
   'timelines.json': { b1: tenants, b2: otherTenants },
 };
 
-function stubData(failing?: string) {
+function stubData(failing?: string, overrides: Record<string, unknown> = {}) {
+  const served = { ...files, ...overrides };
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string) => {
       const file = url.split('/').pop() ?? '';
       if (file === failing) return Promise.resolve(new Response('', { status: 404 }));
-      return Promise.resolve(new Response(JSON.stringify(files[file])));
+      return Promise.resolve(new Response(JSON.stringify(served[file])));
     }),
   );
 }
@@ -423,5 +426,135 @@ describe('App', () => {
     fireEvent.click(await screen.findByText('pick b1'));
     fireEvent.click(screen.getByText('pick nothing'));
     await waitFor(() => expect(screen.queryByRole('complementary')).not.toBeInTheDocument());
+  });
+
+  describe('storefront filter', () => {
+    // b1 gets a landlord registered in 2016 (hidden by the filter) and a place Overture lists as permanently closed.
+    // b2 is a landlord only, so with the filter on nothing is left there.
+    const landlord: Tenant = {
+      name: 'Mission Holdings LLC',
+      address: '2534 MISSION ST San Francisco CA 94110',
+      start: 2016,
+      end: null,
+      status: 'open',
+      category: null,
+      type: 'Real estate and rental',
+      place: null,
+      storefront: false,
+      place_status: null,
+    };
+    const filteredTimelines = {
+      b1: [
+        { ...tenants[0]!, place: 'p1', storefront: true, place_status: 'permanently_closed' },
+        { ...tenants[1]!, storefront: true, place_status: null },
+        landlord,
+      ],
+      b2: [{ ...landlord, name: '1 Other St Partners', address: '1 OTHER ST San Francisco CA 94110' }],
+    };
+    const stubFiltered = () => stubData(undefined, { 'timelines.json': filteredTimelines });
+    const getSwitch = () => screen.getByRole('switch', { name: 'Storefront businesses only' });
+    const stripTitle = (year: number): string | null =>
+      screen
+        .getAllByTestId('turnover-col')
+        .find((element) => element.getAttribute('data-year') === String(year))
+        ?.getAttribute('title') ?? null;
+
+    it('starts on, in the legend card, and tells the map', async () => {
+      stubFiltered();
+      render(<App />);
+      const legend = await screen.findByRole('region', { name: 'Legend' });
+      expect(within(legend).getByRole('switch', { name: 'Storefront businesses only' })).toHaveAttribute('aria-checked', 'true');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-storefront-only', 'true');
+    });
+
+    it('follows the switch, and tells the map', async () => {
+      stubFiltered();
+      render(<App />);
+      await screen.findByRole('switch', { name: 'Storefront businesses only' });
+      fireEvent.click(getSwitch());
+      expect(getSwitch()).toHaveAttribute('aria-checked', 'false');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-storefront-only', 'false');
+      fireEvent.click(getSwitch());
+      expect(getSwitch()).toHaveAttribute('aria-checked', 'true');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-storefront-only', 'true');
+    });
+
+    it('counts only storefronts in the strip and the slider text, and every registration once it is off', async () => {
+      stubFiltered();
+      render(<App />);
+      const slider = await screen.findByRole('slider', { name: 'Year' });
+      expect(stripTitle(2016)).toBe('2016: 0 registered, 0 closed');
+      fireEvent.change(slider, { target: { value: '2016' } });
+      expect(slider).toHaveAttribute('aria-valuetext', '2016: 0 registered, 0 closed');
+
+      fireEvent.click(getSwitch());
+      // The landlords of both buildings now count.
+      expect(stripTitle(2016)).toBe('2016: 2 registered, 0 closed');
+      expect(slider).toHaveAttribute('aria-valuetext', '2016: 2 registered, 0 closed');
+    });
+
+    it('lists only the storefronts in the panel, with the hidden count, and shows everyone when switched off', async () => {
+      stubFiltered();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
+      expect(within(panel).getAllByTestId('tenant-name').map((name) => name.textContent)).toEqual(['Foreign Cinema']);
+      expect(within(panel).getByText('1 non-storefront registration hidden.')).toBeInTheDocument();
+
+      fireEvent.click(getSwitch());
+      expect(panel).toHaveTextContent('2 active in 2020 · 3 in all');
+      expect(within(panel).getAllByTestId('tenant-name').map((name) => name.textContent)).toEqual([
+        'Foreign Cinema',
+        'Mission Holdings LLC',
+      ]);
+      expect(within(panel).queryByText(/non-storefront registrations? hidden/)).not.toBeInTheDocument();
+    });
+
+    it('has Show all in the panel turn the switch off', async () => {
+      stubFiltered();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b2'));
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      expect(panel).toHaveTextContent('Nothing registered here in 2020.');
+      expect(panel).toHaveTextContent('0 active in 2020 · 0 in all');
+      fireEvent.click(within(panel).getByRole('button', { name: 'Show all' }));
+      expect(getSwitch()).toHaveAttribute('aria-checked', 'false');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-storefront-only', 'false');
+      expect(panel).toHaveTextContent('1 active in 2020 · 1 in all');
+      expect(within(panel).getByText('1 Other St Partners')).toBeInTheDocument();
+      expect(within(panel).queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument();
+    });
+
+    it('collapses the open other records when the switch changes', async () => {
+      stubFiltered();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      fireEvent.click(within(panel).getByRole('button', { name: 'Show 1 other record' }));
+      expect(within(panel).getByText('Old Shop')).toBeInTheDocument();
+
+      fireEvent.click(getSwitch());
+      expect(within(panel).getByRole('button', { name: 'Show 1 other record' })).toHaveAttribute('aria-expanded', 'false');
+      expect(within(panel).queryByText('Old Shop')).not.toBeInTheDocument();
+    });
+
+    it('warns in the panel about a place Overture lists as permanently closed', async () => {
+      stubFiltered();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      expect(within(panel).getAllByText('Overture lists this place as permanently closed.')).toHaveLength(1);
+    });
+
+    it('still works with data from before the storefront fields: every tenant counts as a storefront', async () => {
+      stubData();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
+      expect(within(panel).queryByText(/non-storefront registrations? hidden/)).not.toBeInTheDocument();
+      expect(within(panel).queryByTestId('tenant-note')).not.toBeInTheDocument();
+    });
   });
 });

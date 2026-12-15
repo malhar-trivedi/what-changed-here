@@ -66,6 +66,39 @@ describe('turnoverByYear', () => {
   });
 });
 
+describe('turnoverByYear for storefronts only', () => {
+  const timelines: Timelines = {
+    a: [
+      tenant({ start: 2015, end: 2016, status: 'closed', storefront: true }),
+      tenant({ start: 2015, end: 2016, status: 'closed', storefront: false }),
+    ],
+    b: [tenant({ start: 2015 }), tenant({ start: 2016, storefront: false })],
+  };
+
+  it('counts only the storefront tenants, treating a tenant without the field as one', () => {
+    const rows = turnoverByYear(timelines, 2014, 2016, true);
+    expect(rowFor(rows, 2015)).toEqual({ year: 2015, arrivals: 2, departures: 0 });
+    expect(rowFor(rows, 2016)).toEqual({ year: 2016, arrivals: 0, departures: 1 });
+  });
+
+  it('counts every tenant when the filter is off, and by default', () => {
+    const everyone = [
+      { year: 2014, arrivals: 0, departures: 0 },
+      { year: 2015, arrivals: 3, departures: 0 },
+      { year: 2016, arrivals: 1, departures: 2 },
+    ];
+    expect(turnoverByYear(timelines, 2014, 2016, false)).toEqual(everyone);
+    expect(turnoverByYear(timelines, 2014, 2016)).toEqual(everyone);
+  });
+
+  it('still counts administratively closed rows for neither', () => {
+    const adminClosed: Timelines = { b: [tenant({ start: 2015, status: 'closed_unknown', storefront: true })] };
+    expect(turnoverByYear(adminClosed, 2014, 2016, true).every((row) => row.arrivals === 0 && row.departures === 0)).toBe(
+      true,
+    );
+  });
+});
+
 describe('turnoverScale', () => {
   it('is the largest arrival or departure count of any year', () => {
     expect(
