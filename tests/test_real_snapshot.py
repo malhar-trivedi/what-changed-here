@@ -165,7 +165,7 @@ def test_the_559_tenant_building_is_mostly_unit_level_registrations(real):
     storefronts = sum(t["storefront"] for t in big)
     # measured: 206 of 559. The rule of the contract only knows '#' and the unit words, so the
     # bare unit numbers ("3150 18th St 249") stay storefronts; the rest is what it filters out.
-    assert 0 < storefronts < 559 / 2, storefronts
+    assert 150 <= storefronts <= 260, storefronts
 
 
 def test_ns_counts_the_storefront_tenants_of_every_building(real):

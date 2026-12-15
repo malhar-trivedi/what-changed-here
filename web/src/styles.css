@@ -226,6 +226,7 @@ body,
   font-weight: 600;
   color: var(--ink);
   text-align: left;
+  text-wrap: balance;
   background: transparent;
   border: 0;
   cursor: pointer;
@@ -551,8 +552,11 @@ body,
   color: var(--muted);
 }
 
+/* The vertical padding makes a hit area of at least 24 px; the negative margin keeps the note as tall as its text. */
 .hidden-note-button {
-  padding: 0;
+  min-height: 24px;
+  padding: 5px 0;
+  margin: -5px 0;
   font: inherit;
   font-weight: 600;
   color: var(--accent);

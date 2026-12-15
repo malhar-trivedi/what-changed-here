@@ -68,6 +68,11 @@ describe('storefront switch', () => {
     expect(rule('.storefront-switch')).toMatch(/min-height:\s*44px/);
   });
 
+  it('balances the lines of its label, so a wrapped label does not leave one word alone', () => {
+    expect(rule('.storefront-switch')).toMatch(/text-wrap:\s*balance/);
+    expect(rule('.storefront-switch')).toMatch(/min-height:\s*44px/);
+  });
+
   it('is the accent color when on, from the theme tokens', () => {
     expect(rule(".storefront-switch[aria-checked='true'] .switch-track")).toMatch(/background:\s*var\(--accent\)/);
   });
@@ -109,5 +114,23 @@ describe('first-load hint on phones', () => {
     expect(bottom).not.toContain('var(--bar-h,');
     const spare = /\+\s*(\d+)px/.exec(bottom)?.[1];
     expect(Number(spare)).toBeGreaterThanOrEqual(24);
+  });
+});
+
+describe('hidden-registrations note', () => {
+  const button = /\.hidden-note-button\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+
+  it('gives the Show all button a hit area at least 24 px tall, with vertical padding', () => {
+    const padding = /padding:\s*(\d+)px\s+0\s*;/.exec(button);
+    expect(padding).not.toBeNull();
+    expect(Number(padding?.[1])).toBeGreaterThanOrEqual(5);
+    expect(button).toMatch(/min-height:\s*24px/);
+  });
+
+  it('keeps the text styling of the button', () => {
+    expect(button).toMatch(/font:\s*inherit;/);
+    expect(button).toMatch(/font-weight:\s*600;/);
+    expect(button).toMatch(/color:\s*var\(--accent\);/);
+    expect(button).toMatch(/text-decoration:\s*underline;/);
   });
 });

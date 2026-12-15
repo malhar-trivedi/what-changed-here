@@ -50,6 +50,21 @@ def test_normalize_address(text, expected):
     assert normalize_address(text) == expected
 
 
+@pytest.mark.parametrize("text, expected", [
+    # Documented limitation (scripts/addresses.py, docs/match-quality.md): the street is cut after
+    # its LAST suffix word, so a word after the suffix is dropped even when it belongs to the
+    # street name ...
+    ("1 Park St Ter", ("1", "PARK ST")),
+    ("1 Park St Ter San Francisco CA", ("1", "PARK ST")),
+    # ... and a street without a suffix keeps everything after it, such as a state or a city
+    # that is not spelled "San Francisco".
+    ("1354 Natoma SF CA", ("1354", "NATOMA SF CA")),
+])
+def test_normalize_address_known_limits_pin_the_current_behavior(text, expected):
+    # These are not wanted results; the test only keeps the limit from changing unnoticed.
+    assert normalize_address(text) == expected
+
+
 @pytest.mark.parametrize("text", [
     "", "   ", "N/A", "Valencia St", "San Francisco CA 94110", "#4 Valencia St",
     "Apt 4 Valencia St", "1633", "1633 ", "1633 #4", "1633 San Francisco",

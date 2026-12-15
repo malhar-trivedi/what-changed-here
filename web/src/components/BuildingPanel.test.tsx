@@ -429,10 +429,103 @@ describe('BuildingPanel', () => {
 
     it('still offers Show all for a building of non-storefronts only', () => {
       renderFiltered([landlord('Holdings LLC'), landlord('Unit 4')]);
-      expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+      expect(screen.getByText('No storefront business registered here in 2020.')).toBeInTheDocument();
       expect(screen.getByText('0 active in 2020 · 0 in all')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Show all' })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /other record/ })).not.toBeInTheDocument();
+    });
+
+    describe('empty state', () => {
+      const hint = 'Drag the slider to try another year.';
+
+      it('says no storefront business when the only registrations active in the year are hidden', () => {
+        renderFiltered([landlord('Holdings LLC'), later('Future Shop')]);
+        expect(screen.getByText('No storefront business registered here in 2020.')).toBeInTheDocument();
+        expect(screen.queryByText('Nothing registered here in 2020.')).not.toBeInTheDocument();
+        expect(screen.getByText(hint)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Show all' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Show 1 other record' })).toBeInTheDocument();
+      });
+
+      it('follows the selected year', () => {
+        const tenants = [landlord('Holdings LLC', { start: 2010, end: 2016, status: 'closed' })];
+        const { rerender } = render(
+          <BuildingPanel tenants={tenants} year={2015} firstYear={2014} lastYear={2026} storefrontOnly onShowAll={() => {}} onClose={() => {}} />,
+        );
+        expect(screen.getByText('No storefront business registered here in 2015.')).toBeInTheDocument();
+        rerender(
+          <BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} storefrontOnly onShowAll={() => {}} onClose={() => {}} />,
+        );
+        expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+      });
+
+      it('keeps the old text when nothing is active in the year, hidden or not', () => {
+        renderFiltered([later('Future Shop'), landlord('Past Holdings', { start: 2010, end: 2015, status: 'closed' })]);
+        expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+        expect(screen.queryByText(/No storefront business/)).not.toBeInTheDocument();
+        expect(screen.getByText(hint)).toBeInTheDocument();
+      });
+
+      it('keeps the old text when the hidden registrations are administratively closed', () => {
+        renderFiltered([landlord('Holdings LLC', { status: 'closed_unknown' })]);
+        expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+      });
+
+      it('keeps the old text for a building with no tenants', () => {
+        renderFiltered([]);
+        expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+      });
+
+      it('keeps the old text when the filter is off', () => {
+        renderPanel([later('Future Shop'), landlord('Past Holdings', { start: 2010, end: 2015, status: 'closed' })]);
+        expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+        expect(screen.queryByText(/No storefront business/)).not.toBeInTheDocument();
+        expect(screen.getByText(hint)).toBeInTheDocument();
+      });
+
+      it('shows neither line while a storefront business is active', () => {
+        renderFiltered([steady('Cafe'), landlord('Holdings LLC')]);
+        expect(screen.queryByText(/registered here in/)).not.toBeInTheDocument();
+      });
+    });
+
+    describe('keyboard focus on Show all', () => {
+      const tenantsWithHidden = [steady('Cafe', { address: '1 A ST' }), landlord('Holdings LLC')];
+
+      it('moves to the address heading before the filter is switched off, so the focus outlives the button', () => {
+        let focusedWhenAsked: Element | null = null;
+        const onShowAll = vi.fn(() => {
+          focusedWhenAsked = document.activeElement;
+        });
+        renderFiltered(tenantsWithHidden, { onShowAll });
+        const button = screen.getByRole('button', { name: 'Show all' });
+        button.focus();
+        expect(button).toHaveFocus();
+        fireEvent.click(button);
+        const heading = screen.getByRole('heading', { name: '1 A ST' });
+        expect(onShowAll).toHaveBeenCalledTimes(1);
+        expect(focusedWhenAsked).toBe(heading);
+        expect(heading).toHaveFocus();
+      });
+
+      it('makes the heading focusable from code but not a tab stop', () => {
+        renderFiltered(tenantsWithHidden);
+        expect(screen.getByRole('heading', { name: '1 A ST' })).toHaveAttribute('tabindex', '-1');
+        expect(screen.getByText('1 active in 2020 · 1 in all')).not.toHaveAttribute('tabindex');
+      });
+
+      it('moves to the count line when no tenant has an address', () => {
+        const onShowAll = vi.fn();
+        renderFiltered([steady('Cafe'), landlord('Holdings LLC')], { onShowAll });
+        expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+        const button = screen.getByRole('button', { name: 'Show all' });
+        button.focus();
+        fireEvent.click(button);
+        const count = screen.getByText('1 active in 2020 · 1 in all');
+        expect(count).toHaveAttribute('tabindex', '-1');
+        expect(count).toHaveFocus();
+        expect(onShowAll).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('leaves the hidden tenants out of the other records too', () => {
@@ -442,13 +535,25 @@ describe('BuildingPanel', () => {
       expect(within(screen.getByTestId('other-list')).getAllByRole('listitem').map((row) => nameOf(row))).toEqual(['Future Shop']);
     });
 
-    it('heads the panel with a storefront address while the others are hidden, and falls back to any address', () => {
-      const unit = '2534 MISSION ST #4 San Francisco CA 94110';
-      const street = '2534 MISSION ST San Francisco CA 94110';
-      const { unmount } = renderFiltered([landlord('Unit 4', { address: unit, start: 2010 }), steady('Cafe', { address: street })]);
-      expect(screen.getByRole('heading', { name: street })).toBeInTheDocument();
+    it('heads the panel with the same address whether the filter is on or off', () => {
+      const tenants = [
+        landlord('Holdings LLC', { address: '3150 18th St' }),
+        steady('Cafe', { address: '3150 18th St 435' }),
+        steady('Gym', { address: '3150 18th St Ste 200 San Francisco CA 94110' }),
+      ];
+      const { unmount } = renderFiltered(tenants);
+      expect(screen.getByRole('heading', { name: '3150 18th St' })).toBeInTheDocument();
       unmount();
-      renderFiltered([landlord('Unit 4', { address: unit })]);
+      renderPanel(tenants);
+      expect(screen.getByRole('heading', { name: '3150 18th St' })).toBeInTheDocument();
+    });
+
+    it('heads the panel with an address of a hidden tenant when no storefront address is better', () => {
+      const unit = '2534 MISSION ST #4 San Francisco CA 94110';
+      const { unmount } = renderFiltered([landlord('Unit 4', { address: unit }), steady('Cafe', { address: '' })]);
+      expect(screen.getByRole('heading', { name: unit })).toBeInTheDocument();
+      unmount();
+      renderPanel([landlord('Unit 4', { address: unit }), steady('Cafe', { address: '' })]);
       expect(screen.getByRole('heading', { name: unit })).toBeInTheDocument();
     });
 

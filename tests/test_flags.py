@@ -208,6 +208,16 @@ def test_a_score_of_exactly_0_85_counts_as_at_least_0_85(
     assert tenant["place_gers_id"] == ("p1" if linked else None)
 
 
+def test_a_score_just_under_0_85_is_dropped_even_when_the_addresses_agree(tmp_path):
+    score = name_score("Mixt Greens/Mixt", "MIXT SF")
+    assert 0.84 < score < 0.85
+    links, tenant = link_one(tmp_path, "Mixt Greens/Mixt", "MIXT SF", "901 Valencia St",
+                             "901 Valencia St")
+    assert links == []
+    assert tenant["place_gers_id"] is None
+    assert tenant["building_gers_id"] == "b1"
+
+
 def test_a_dropped_link_does_not_hide_a_lower_scoring_place_that_passes_the_check(tmp_path):
     assert 0.85 < name_score("Tartine Bakery", "Tartine") < name_score(
         "Tartine Bakery", "Tartine Bakeshop") < 0.95
@@ -234,12 +244,21 @@ def test_the_checks_change_neither_the_rows_nor_their_buildings(tmp_path):
 
 # ---- place status ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("operating_status", ["open", "permanently_closed", None])
-def test_place_status_carries_the_operating_status_of_the_linked_place(tmp_path, operating_status):
+@pytest.mark.parametrize("operating_status, expected", [
+    ("open", "open"),
+    ("permanently_closed", "permanently_closed"),
+    # Overture's schema has more values; the contract allows only the two above, else null, and
+    # the app would reject a whole timelines file over any other value
+    ("temporarily_closed", None),
+    ("something_new", None),
+    (None, None),
+])
+def test_place_status_carries_the_operating_status_of_the_linked_place(
+        tmp_path, operating_status, expected):
     _, tenant = link_one(tmp_path, "Foreign Cinema", "Foreign Cinema", "2534 Mission St", "x",
                          place_status=operating_status)
     assert tenant["place_gers_id"] == "p1"
-    assert tenant["place_status"] == operating_status
+    assert tenant["place_status"] == expected
 
 
 def test_place_status_is_null_without_a_link(tmp_path):

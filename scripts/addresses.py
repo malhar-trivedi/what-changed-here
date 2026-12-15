@@ -41,6 +41,9 @@ def normalize_address(text):
     street = [ABBREVIATIONS.get(token, token) for token in street]
     # Whatever follows the last street suffix is a bare unit. The first word is never taken for
     # a suffix, so "ST FRANCIS WAY" keeps its leading "ST".
+    # Known limit, kept on purpose: a street whose name continues after a suffix word is cut
+    # there ("1 Park St Ter" becomes PARK ST), and a street with no suffix keeps every word
+    # after it ("1354 Natoma SF CA" stays NATOMA SF CA). tests/test_addresses.py pins both.
     last_suffix = max((i for i, token in enumerate(street) if token in SUFFIXES and i > 0),
                       default=None)
     if last_suffix is not None:

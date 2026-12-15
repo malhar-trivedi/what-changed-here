@@ -12,7 +12,7 @@ import duckdb
 import pytest
 
 import address_check
-from helpers import SIZE, cell, registry_row, run_join, square_wkt
+from helpers import SIZE, cell, registry_row, run_join, square_wkt, write_addresses
 
 # One degree of longitude at the latitude of the test squares (the meters a UTM projection gives
 # are within 0.1 percent of this).
@@ -64,22 +64,6 @@ def check_one(address, points, building="b1"):
     [(uniqueid, check)] = address_check.address_check_rows(con)
     assert uniqueid == "r1"
     return check
-
-
-def write_addresses(path, points):
-    """Write a parquet file shaped like the Overture addresses theme (the columns the check reads
-    plus unit). `points` is [(number, street, (lon, lat))], each optionally followed by a unit."""
-    con = duckdb.connect()
-    con.execute("LOAD spatial")
-    con.execute("CREATE TABLE a (id VARCHAR, street VARCHAR, number VARCHAR, unit VARCHAR, "
-                "wkt VARCHAR)")
-    for index, (number, street, (lon, lat), *unit) in enumerate(points):
-        con.execute("INSERT INTO a VALUES (?, ?, ?, ?, ?)",
-                    [f"a{index}", street, number, unit[0] if unit else None,
-                     f"POINT ({lon} {lat})"])
-    con.execute("COPY (SELECT id, street, number, unit, ST_GeomFromText(wkt) AS geometry "
-                "FROM a ORDER BY id) TO ? (FORMAT parquet)", [str(path)])
-    con.close()
 
 
 # ---- the four checks ------------------------------------------------------------------------

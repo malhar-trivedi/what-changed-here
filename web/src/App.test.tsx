@@ -516,7 +516,7 @@ describe('App', () => {
       render(<App />);
       fireEvent.click(await screen.findByText('pick b2'));
       const panel = screen.getByRole('complementary', { name: 'Building details' });
-      expect(panel).toHaveTextContent('Nothing registered here in 2020.');
+      expect(panel).toHaveTextContent('No storefront business registered here in 2020.');
       expect(panel).toHaveTextContent('0 active in 2020 · 0 in all');
       fireEvent.click(within(panel).getByRole('button', { name: 'Show all' }));
       expect(getSwitch()).toHaveAttribute('aria-checked', 'false');
@@ -524,6 +524,58 @@ describe('App', () => {
       expect(panel).toHaveTextContent('1 active in 2020 · 1 in all');
       expect(within(panel).getByText('1 Other St Partners')).toBeInTheDocument();
       expect(within(panel).queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument();
+    });
+
+    it('keeps keyboard focus in the panel when Show all removes itself', async () => {
+      stubFiltered();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b2'));
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      const showAll = within(panel).getByRole('button', { name: 'Show all' });
+      showAll.focus();
+      expect(showAll).toHaveFocus();
+      fireEvent.click(showAll);
+      expect(showAll).not.toBeInTheDocument();
+      expect(within(panel).getByRole('heading', { name: '1 OTHER ST San Francisco CA 94110' })).toHaveFocus();
+      expect(document.body).not.toHaveFocus();
+    });
+
+    it('comes back as it was after the switch goes off and on again, with the other records collapsed', async () => {
+      stubFiltered();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      const snapshot = () => ({
+        count: panel.querySelector('.tenant-count')?.textContent,
+        active: within(panel).getAllByTestId('tenant-name').map((name) => name.textContent),
+        hiddenNote: within(panel).queryByText('1 non-storefront registration hidden.') !== null,
+        showAll: within(panel).queryByRole('button', { name: 'Show all' }) !== null,
+        otherRecords: within(panel).getByRole('button', { name: /other record/ }).textContent,
+        expanded: within(panel).getByRole('button', { name: /other record/ }).getAttribute('aria-expanded'),
+      });
+      const before = snapshot();
+      expect(before).toEqual({
+        count: '1 active in 2020 · 2 in all',
+        active: ['Foreign Cinema'],
+        hiddenNote: true,
+        showAll: true,
+        otherRecords: 'Show 1 other record',
+        expanded: 'false',
+      });
+
+      fireEvent.click(within(panel).getByRole('button', { name: 'Show 1 other record' }));
+      expect(within(panel).getByText('Old Shop')).toBeInTheDocument();
+
+      fireEvent.click(getSwitch());
+      expect(getSwitch()).toHaveAttribute('aria-checked', 'false');
+      expect(panel).toHaveTextContent('2 active in 2020 · 3 in all');
+      expect(within(panel).queryByText('1 non-storefront registration hidden.')).not.toBeInTheDocument();
+      expect(within(panel).queryByRole('button', { name: 'Show all' })).not.toBeInTheDocument();
+
+      fireEvent.click(getSwitch());
+      expect(getSwitch()).toHaveAttribute('aria-checked', 'true');
+      expect(snapshot()).toEqual(before);
+      expect(within(panel).queryByText('Old Shop')).not.toBeInTheDocument();
     });
 
     it('collapses the open other records when the switch changes', async () => {

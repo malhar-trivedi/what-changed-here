@@ -121,6 +121,15 @@ describe('Legend on a wide screen', () => {
       expect(document.querySelector('.legend-caption')).toBeNull();
       expect(screen.getByRole('heading', { name: 'Changes in 2020' })).toBeInTheDocument();
     });
+
+    it('hides the caption from screen readers, because the switch below says the same words', () => {
+      render(
+        <Legend year={2020} area="mission" selectedId={null} storefrontOnly onStorefrontOnlyChange={() => {}} />,
+      );
+      const caption = screen.getByText('Storefront businesses only', { selector: '.legend-caption' });
+      expect(caption).toHaveAttribute('aria-hidden', 'true');
+      expect(screen.getByRole('switch', { name: 'Storefront businesses only' })).toBeInTheDocument();
+    });
   });
 
   it('has no toggle button, the card is always open', () => {
