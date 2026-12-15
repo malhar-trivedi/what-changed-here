@@ -26,20 +26,53 @@ describe('selectionCamera', () => {
     expect(selectionCamera({ center, zoom: 16.4, width: 1280, height: 800 }).zoom).toBe(16.5);
   });
 
-  it('on a wide screen leaves room for the 360 px panel on the right', () => {
-    expect(selectionCamera({ center, zoom: 14.5, width: 1280, height: 800 }).padding).toEqual({ right: 360 });
+  // MapLibre keeps any padding side that an easeTo does not name, so every call must name all four.
+  it('on a wide screen leaves room for the 360 px panel on the right, and zeroes the other sides', () => {
+    expect(selectionCamera({ center, zoom: 14.5, width: 1280, height: 800 }).padding).toEqual({
+      top: 0,
+      left: 0,
+      bottom: 0,
+      right: 360,
+    });
   });
 
   it('treats exactly 640 px as wide', () => {
-    expect(selectionCamera({ center, zoom: 14.5, width: 640, height: 800 }).padding).toEqual({ right: 360 });
+    expect(selectionCamera({ center, zoom: 14.5, width: 640, height: 800 }).padding).toEqual({
+      top: 0,
+      left: 0,
+      bottom: 0,
+      right: 360,
+    });
   });
 
-  it('on a narrow screen leaves room for the bottom sheet, 45 percent of the height', () => {
-    expect(selectionCamera({ center, zoom: 14.5, width: 639, height: 800 }).padding).toEqual({ bottom: 360 });
-    expect(selectionCamera({ center, zoom: 14.5, width: 390, height: 667 }).padding).toEqual({ bottom: 300 });
+  it('on a narrow screen leaves room for the bottom sheet, 45 percent of the height, and zeroes the other sides', () => {
+    expect(selectionCamera({ center, zoom: 14.5, width: 639, height: 800 }).padding).toEqual({
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 360,
+    });
+    expect(selectionCamera({ center, zoom: 14.5, width: 390, height: 667 }).padding).toEqual({
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 300,
+    });
   });
 
   it('rounds the sheet padding to whole pixels', () => {
-    expect(selectionCamera({ center, zoom: 14.5, width: 390, height: 844 }).padding).toEqual({ bottom: 380 });
+    expect(selectionCamera({ center, zoom: 14.5, width: 390, height: 844 }).padding).toEqual({
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 380,
+    });
+  });
+
+  it('never carries both a bottom and a right padding, so a screen change cannot stack them', () => {
+    for (const [width, height] of [[390, 844], [844, 390], [1280, 800], [639, 600], [640, 600]] as const) {
+      const { bottom, right } = selectionCamera({ center, zoom: 14.5, width, height }).padding;
+      expect(bottom === 0 || right === 0).toBe(true);
+    }
   });
 });

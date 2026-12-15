@@ -270,7 +270,8 @@ describe('MapView', () => {
       // Middle of the bounding box of the building's first ring.
       expect(options.center[0]).toBeCloseTo(-122.4095, 6);
       expect(options.center[1]).toBeCloseTo(37.7605, 6);
-      expect(options).toMatchObject({ zoom: 16.5, duration: 500, padding: { right: 360 } });
+      expect(options).toMatchObject({ zoom: 16.5, duration: 500 });
+      expect(options.padding).toEqual({ top: 0, left: 0, bottom: 0, right: 360 });
     });
 
     it('keeps a closer zoom instead of zooming out', () => {
@@ -287,7 +288,34 @@ describe('MapView', () => {
       const { map } = renderMap();
       map.emit('load');
       clickBuilding(map);
-      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ padding: { bottom: 360 } }));
+      expect(map.easeTo).toHaveBeenCalledWith(
+        expect.objectContaining({ padding: { top: 0, left: 0, right: 0, bottom: 360 } }),
+      );
+    });
+
+    it('zeroes the side the previous click used when the screen crosses 640 px between two clicks', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      const paddingOfCall = (index: number) =>
+        (map.easeTo.mock.calls[index]?.[0] as { padding: Record<string, number> }).padding;
+
+      // Phone in portrait: a bottom sheet.
+      vi.stubGlobal('innerWidth', 390);
+      vi.stubGlobal('innerHeight', 844);
+      clickBuilding(map);
+      expect(paddingOfCall(0)).toEqual({ top: 0, left: 0, right: 0, bottom: 380 });
+
+      // Rotated to landscape: wide layout with a right panel. The old bottom padding must be cleared.
+      vi.stubGlobal('innerWidth', 844);
+      vi.stubGlobal('innerHeight', 390);
+      clickBuilding(map);
+      expect(paddingOfCall(1)).toEqual({ top: 0, left: 0, bottom: 0, right: 360 });
+
+      // And back: the old right padding must be cleared.
+      vi.stubGlobal('innerWidth', 390);
+      vi.stubGlobal('innerHeight', 844);
+      clickBuilding(map);
+      expect(paddingOfCall(2)).toEqual({ top: 0, left: 0, right: 0, bottom: 380 });
     });
 
     it('does not move when the click clears the selection', () => {
