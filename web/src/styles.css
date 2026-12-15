@@ -9,6 +9,8 @@
   --muted: #9DB0B3;
   --accent: #C9A8FF;
   --line: rgba(242, 245, 245, 0.14);
+  --track: rgba(242, 245, 245, 0.35);
+  --thumb-size: 18px;
   --radius-panel: 12px;
   --radius-pill: 999px;
   --shadow: 0 4px 18px rgba(12, 28, 33, 0.35);
@@ -181,23 +183,106 @@ body,
 .year-slider {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
 }
 
+/* The loudest thing on screen: the selected year, large, in the display serif. */
 .year-numeral {
   min-width: 4ch;
-  font-size: 44px;
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-size: 56px;
+  font-weight: 400;
   line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 
+@media (max-width: 639px) {
+  .year-numeral {
+    font-size: 44px;
+  }
+}
+
+.play-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: var(--accent);
+  background: transparent;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.play-button:hover {
+  background: rgba(201, 168, 255, 0.16);
+}
+
+.play-button:active {
+  background: rgba(201, 168, 255, 0.28);
+}
+
+/*
+ * The range: a thin track and an accent thumb. The thumb size is a token because the turnover strip
+ * above it lines its columns up with where the thumb sits.
+ */
 .year-range {
   flex: 1;
   min-width: 0;
-  height: 32px;
+  height: 44px;
   margin: 0;
-  accent-color: var(--accent);
+  background: transparent;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.year-range::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--track);
+  border-radius: 1px;
+}
+
+.year-range::-moz-range-track {
+  height: 2px;
+  background: var(--track);
+  border-radius: 1px;
+}
+
+.year-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: var(--thumb-size);
+  height: var(--thumb-size);
+  margin-top: calc((2px - var(--thumb-size)) / 2);
+  background: var(--accent);
+  border: 2px solid var(--panel-solid);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--accent);
+  transition: transform 120ms ease;
+}
+
+.year-range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--thumb-size);
+  height: var(--thumb-size);
+  background: var(--accent);
+  border: 2px solid var(--panel-solid);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--accent);
+  transition: transform 120ms ease;
+}
+
+.year-range:hover::-webkit-slider-thumb,
+.year-range:active::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+.year-range:hover::-moz-range-thumb,
+.year-range:active::-moz-range-thumb {
+  transform: scale(1.15);
 }
 
 .footer {

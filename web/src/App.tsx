@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { BuildingPanel } from './components/BuildingPanel';
 import { Footer } from './components/Footer';
 import { Legend } from './components/Legend';
@@ -7,6 +7,7 @@ import { YearSlider } from './components/YearSlider';
 import type { Bundle } from './data/load';
 import type { Tenant } from './data/types';
 import { useBundle } from './data/useBundle';
+import { usePlayback } from './lib/usePlayback';
 import { initialYear } from './lib/years';
 
 export default function App() {
@@ -35,6 +36,16 @@ const NO_TENANTS: readonly Tenant[] = [];
 function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) {
   const [year, setYear] = useState(() => initialYear(meta));
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const playback = usePlayback({ year, min: meta.first_year, max: meta.last_year, onChange: setYear });
+  const { stop } = playback;
+  // Taking the slider by hand ends playback; it never fights the user for the year.
+  const handleYearChange = useCallback(
+    (next: number) => {
+      stop();
+      setYear(next);
+    },
+    [stop],
+  );
 
   return (
     <div className="app">
@@ -51,7 +62,14 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
           />
         )}
         <div className="bottom-bar">
-          <YearSlider year={year} min={meta.first_year} max={meta.last_year} onChange={setYear} />
+          <YearSlider
+            year={year}
+            min={meta.first_year}
+            max={meta.last_year}
+            playing={playback.playing}
+            onChange={handleYearChange}
+            onTogglePlay={playback.toggle}
+          />
           <Footer registryAsOf={meta.registry_as_of} overtureRelease={meta.overture_release} />
         </div>
       </div>

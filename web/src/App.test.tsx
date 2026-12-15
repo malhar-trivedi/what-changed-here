@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import type { Meta, Tenant } from './data/types';
+import { PLAYBACK_INTERVAL_MS } from './lib/playback';
 
 vi.mock('./components/MapView', () => ({
   MapView: (props: {
@@ -113,6 +114,7 @@ function stubData(failing?: string) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe('App', () => {
@@ -145,6 +147,43 @@ describe('App', () => {
     stubData();
     render(<App />);
     fireEvent.change(await screen.findByRole('slider', { name: 'Year' }), { target: { value: '2017' } });
+    expect(screen.getByTestId('year-numeral')).toHaveTextContent('2017');
+    expect(screen.getByTestId('map')).toHaveAttribute('data-year', '2017');
+  });
+
+  it('plays through the years, passing each one to the map, and stops on the last', async () => {
+    stubData();
+    render(<App />);
+    await screen.findByRole('slider', { name: 'Year' });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(PLAYBACK_INTERVAL_MS);
+    });
+    expect(screen.getByTestId('year-numeral')).toHaveTextContent('2021');
+    expect(screen.getByTestId('map')).toHaveAttribute('data-year', '2021');
+    act(() => {
+      vi.advanceTimersByTime(PLAYBACK_INTERVAL_MS * 20);
+    });
+    expect(screen.getByTestId('year-numeral')).toHaveTextContent('2026');
+    expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument();
+  });
+
+  it('pauses playback when the slider is dragged', async () => {
+    stubData();
+    render(<App />);
+    const slider = await screen.findByRole('slider', { name: 'Year' });
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    act(() => {
+      vi.advanceTimersByTime(PLAYBACK_INTERVAL_MS);
+    });
+    fireEvent.change(slider, { target: { value: '2017' } });
+    expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(PLAYBACK_INTERVAL_MS * 3);
+    });
     expect(screen.getByTestId('year-numeral')).toHaveTextContent('2017');
     expect(screen.getByTestId('map')).toHaveAttribute('data-year', '2017');
   });
