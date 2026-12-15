@@ -20,7 +20,7 @@ const steady = (name: string, overrides: Partial<Tenant> = {}) => tenant({ name,
 const later = (name: string, overrides: Partial<Tenant> = {}) => tenant({ name, start: 2024, ...overrides });
 
 const renderPanel = (tenants: Tenant[], year = 2020, onClose: () => void = () => {}) =>
-  render(<BuildingPanel tenants={tenants} year={year} onClose={onClose} />);
+  render(<BuildingPanel tenants={tenants} year={year} firstYear={2014} lastYear={2026} onClose={onClose} />);
 
 const rows = () => screen.getAllByRole('listitem');
 const activeRows = () => within(screen.getByTestId('active-list')).getAllByRole('listitem');
@@ -44,6 +44,66 @@ describe('BuildingPanel', () => {
     renderPanel([tenant({})], 2020, onClose);
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  describe('here since badge and years track', () => {
+    it('shows Here since on a survivor in the active list', () => {
+      renderPanel([tenant({ name: 'Old Timer', start: 1981 }), tenant({ name: 'Newer', start: 2016 })]);
+      const [oldTimer, newer] = activeRows() as [HTMLElement, HTMLElement];
+      expect(within(oldTimer).getByTestId('badge-here-since')).toHaveTextContent('Here since 1981');
+      expect(within(newer).queryByTestId('badge-here-since')).not.toBeInTheDocument();
+    });
+
+    it('draws a years track on every row, active or not', () => {
+      renderPanel([steady('A'), later('B')]);
+      fireEvent.click(toggle());
+      expect(screen.getAllByTestId('years-track')).toHaveLength(2);
+    });
+
+    it('moves the year mark with the selected year', () => {
+      const { rerender } = renderPanel([steady('A')], 2020);
+      expect(screen.getByTestId('years-mark')).toHaveStyle({ left: '50%' });
+      rerender(<BuildingPanel tenants={[steady('A')]} year={2014} firstYear={2014} lastYear={2026} onClose={() => {}} />);
+      expect(screen.getByTestId('years-mark')).toHaveStyle({ left: '3.85%' });
+    });
+  });
+
+  describe('closing', () => {
+    it('closes on Escape', () => {
+      const onClose = vi.fn();
+      renderPanel([tenant({})], 2020, onClose);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not close on other keys', () => {
+      const onClose = vi.fn();
+      renderPanel([tenant({})], 2020, onClose);
+      fireEvent.keyDown(document, { key: 'a' });
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('stops listening for Escape once it is gone', () => {
+      const onClose = vi.fn();
+      const { unmount } = renderPanel([tenant({})], 2020, onClose);
+      unmount();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(onClose).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('empty state', () => {
+    it('keeps the exact message and adds a hint to try another year', () => {
+      renderPanel([later('A')], 2020);
+      expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+      expect(screen.getByText('Drag the slider to try another year.')).toBeInTheDocument();
+    });
+
+    it('shows neither line while someone was registered', () => {
+      renderPanel([steady('A')]);
+      expect(screen.queryByText(/Nothing registered here/)).not.toBeInTheDocument();
+      expect(screen.queryByText('Drag the slider to try another year.')).not.toBeInTheDocument();
+    });
   });
 
   describe('count line', () => {
@@ -174,7 +234,7 @@ describe('BuildingPanel', () => {
       const { rerender } = renderPanel(tenants, 2019);
       expect(activeNames()).toEqual(['No start']);
       expect(within(activeRows()[0] as HTMLElement).getByTestId('badge-closed')).toBeInTheDocument();
-      rerender(<BuildingPanel tenants={tenants} year={2018} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={tenants} year={2018} firstYear={2014} lastYear={2026} onClose={() => {}} />);
       expect(screen.getByText('Nothing registered here in 2018.')).toBeInTheDocument();
     });
 
@@ -286,7 +346,7 @@ describe('BuildingPanel', () => {
       fireEvent.click(toggle());
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
 
-      rerender(<BuildingPanel tenants={tenants} year={2016} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={tenants} year={2016} firstYear={2014} lastYear={2026} onClose={() => {}} />);
       expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
       expect(toggle()).toHaveAttribute('aria-expanded', 'false');
       expect(toggle()).toHaveTextContent(/^Show 3 other records$/);
@@ -300,7 +360,7 @@ describe('BuildingPanel', () => {
       fireEvent.click(toggle());
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
 
-      rerender(<BuildingPanel tenants={[steady('Elsewhere'), later('Not yet')]} year={2020} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={[steady('Elsewhere'), later('Not yet')]} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} />);
       expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
       expect(toggle()).toHaveTextContent(/^Show 1 other record$/);
     });
@@ -308,7 +368,7 @@ describe('BuildingPanel', () => {
     it('stays expanded when the same building and year render again', () => {
       const { rerender } = renderPanel(tenants, 2020);
       fireEvent.click(toggle());
-      rerender(<BuildingPanel tenants={tenants} year={2020} onClose={() => {}} />);
+      rerender(<BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} />);
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
     });
   });

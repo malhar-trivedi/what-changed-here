@@ -1,4 +1,14 @@
-import { buildingAddress, splitTenantsByYear, tenantActivity, tenantDetailLine, tenantYearsText } from './tenants';
+import {
+  buildingAddress,
+  isSurvivor,
+  spanPercent,
+  splitTenantsByYear,
+  tenantActivity,
+  tenantDetailLine,
+  tenantSpan,
+  tenantYearsText,
+  yearMarkPercent,
+} from './tenants';
 import type { Tenant } from '../data/types';
 
 const tenant = (overrides: Partial<Tenant>): Tenant => ({
@@ -255,5 +265,134 @@ describe('badges agree with the building year code on the map', () => {
         if (contractCode(tenants, year) > 0) expect(active.some((a) => a.isNew || a.isClosed)).toBe(true);
       }
     }
+  });
+});
+
+describe('isSurvivor', () => {
+  it('is true for an open tenant registered before the first year', () => {
+    expect(isSurvivor(tenant({ status: 'open', start: 2013 }), 2014)).toBe(true);
+    expect(isSurvivor(tenant({ status: 'open', start: 1981 }), 2014)).toBe(true);
+  });
+
+  it('is false from the first year on', () => {
+    expect(isSurvivor(tenant({ status: 'open', start: 2014 }), 2014)).toBe(false);
+    expect(isSurvivor(tenant({ status: 'open', start: 2020 }), 2014)).toBe(false);
+  });
+
+  it('is false once the tenant has closed', () => {
+    expect(isSurvivor(tenant({ status: 'closed', start: 2010, end: 2018 }), 2014)).toBe(false);
+  });
+
+  it('is false for administratively closed rows, whose dates are unclear', () => {
+    expect(isSurvivor(tenant({ status: 'closed_unknown', start: 2000 }), 2014)).toBe(false);
+  });
+
+  it('is false without a start year', () => {
+    expect(isSurvivor(tenant({ status: 'open', start: null }), 2014)).toBe(false);
+  });
+
+  it('follows the first year it is given', () => {
+    expect(isSurvivor(tenant({ status: 'open', start: 2015 }), 2016)).toBe(true);
+  });
+});
+
+describe('tenantSpan', () => {
+  const span = (overrides: Partial<Tenant>) => tenantSpan(tenant(overrides), 2014, 2026);
+
+  it('runs from the start year to the last year for an open tenant', () => {
+    expect(span({ status: 'open', start: 2018 })).toEqual({ from: 2018, to: 2026, clippedStart: false, openEnd: true });
+  });
+
+  it('runs from the start year to the end year for a closed tenant', () => {
+    expect(span({ status: 'closed', start: 2016, end: 2019 })).toEqual({
+      from: 2016,
+      to: 2019,
+      clippedStart: false,
+      openEnd: false,
+    });
+  });
+
+  it('starts at the first year, clipped, for a survivor registered earlier', () => {
+    expect(span({ status: 'open', start: 1981 })).toEqual({ from: 2014, to: 2026, clippedStart: true, openEnd: true });
+  });
+
+  it('clips a closed tenant that started before the first year', () => {
+    expect(span({ status: 'closed', start: 2010, end: 2018 })).toEqual({
+      from: 2014,
+      to: 2018,
+      clippedStart: true,
+      openEnd: false,
+    });
+  });
+
+  it('is one year long when the tenant started and closed in the same year', () => {
+    expect(span({ status: 'closed', start: 2018, end: 2018 })).toEqual({
+      from: 2018,
+      to: 2018,
+      clippedStart: false,
+      openEnd: false,
+    });
+  });
+
+  it('clamps an end year past the last year', () => {
+    expect(span({ status: 'closed', start: 2020, end: 2040 })?.to).toBe(2026);
+  });
+
+  it('is null for a tenant that closed before the first year', () => {
+    expect(span({ status: 'closed', start: 2010, end: 2013 })).toBeNull();
+  });
+
+  it('is null for a tenant that starts after the last year', () => {
+    expect(span({ status: 'open', start: 2030 })).toBeNull();
+  });
+
+  it('is null without a start year', () => {
+    expect(span({ status: 'open', start: null })).toBeNull();
+    expect(span({ status: 'closed', start: null, end: 2018 })).toBeNull();
+  });
+
+  it('is null for administratively closed rows', () => {
+    expect(span({ status: 'closed_unknown', start: 2016 })).toBeNull();
+  });
+
+  it('is null when the end year is earlier than the start year (bad data)', () => {
+    expect(span({ status: 'closed', start: 2019, end: 2016 })).toBeNull();
+  });
+
+  it('is null for a closed tenant with no end year', () => {
+    expect(span({ status: 'closed', start: 2016, end: null })).toBeNull();
+  });
+
+  it('ignores an end year on an open tenant', () => {
+    expect(span({ status: 'open', start: 2016, end: 2018 })).toEqual({
+      from: 2016,
+      to: 2026,
+      clippedStart: false,
+      openEnd: true,
+    });
+  });
+});
+
+describe('spanPercent', () => {
+  const full = { from: 2014, to: 2026, clippedStart: false, openEnd: false };
+
+  it('fills the whole strip for the whole range', () => {
+    expect(spanPercent(full, 2014, 2026)).toEqual({ left: 0, width: 100 });
+  });
+
+  it('gives every year one equal cell', () => {
+    expect(spanPercent({ ...full, from: 2018, to: 2020 }, 2014, 2026)).toEqual({ left: 30.77, width: 23.08 });
+  });
+
+  it('keeps the last year inside the strip', () => {
+    expect(spanPercent({ ...full, from: 2026, to: 2026 }, 2014, 2026)).toEqual({ left: 92.31, width: 7.69 });
+  });
+});
+
+describe('yearMarkPercent', () => {
+  it('sits in the middle of the year cell', () => {
+    expect(yearMarkPercent(2014, 2014, 2026)).toBe(3.85);
+    expect(yearMarkPercent(2020, 2014, 2026)).toBe(50);
+    expect(yearMarkPercent(2026, 2014, 2026)).toBe(96.15);
   });
 });

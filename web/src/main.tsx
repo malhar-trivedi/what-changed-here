@@ -1,3 +1,5 @@
+import '@fontsource-variable/inter';
+import '@fontsource/instrument-serif';
 import { setWorkerUrl } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 // MapLibre finds its worker relative to its own module URL, which a bundle changes.

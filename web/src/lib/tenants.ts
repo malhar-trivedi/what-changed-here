@@ -73,3 +73,58 @@ export function splitTenantsByYear(
   }
   return { active: [...flagged, ...steady], others };
 }
+
+/**
+ * A business that was already here when the data starts: open, and registered before `firstYear`.
+ * Its registration date is real but older than the data can say anything else about.
+ */
+export function isSurvivor(tenant: Tenant, firstYear: number): boolean {
+  return tenant.status === 'open' && tenant.start !== null && tenant.start < firstYear;
+}
+
+/** The years a tenant's bar covers, clipped to the years the app shows. */
+export type TenantSpan = {
+  from: number;
+  to: number;
+  /** Registered before the first year the app shows, so the bar's left end is cut off. */
+  clippedStart: boolean;
+  /** Still open, so the bar runs on to the last year. */
+  openEnd: boolean;
+};
+
+/**
+ * The years a tenant was registered, for the bar under its row. Null when the dates cannot draw a bar:
+ * administratively closed rows, a missing start, a closed row with no end, an end before the start,
+ * or a span that lies wholly outside the years shown.
+ */
+export function tenantSpan(tenant: Tenant, firstYear: number, lastYear: number): TenantSpan | null {
+  const { status, start, end } = tenant;
+  if (status === 'closed_unknown' || start === null) return null;
+  const openEnd = status === 'open';
+  if (!openEnd && end === null) return null;
+  if (end !== null && end < start) return null;
+  const to = openEnd || end === null ? lastYear : Math.min(end, lastYear);
+  const from = Math.max(start, firstYear);
+  if (from > to) return null;
+  return { from, to, clippedStart: start < firstYear, openEnd };
+}
+
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+/** Position and width of a span as percentages of the years strip, one equal cell per year. */
+export function spanPercent(
+  span: Pick<TenantSpan, 'from' | 'to'>,
+  firstYear: number,
+  lastYear: number,
+): { left: number; width: number } {
+  const cells = lastYear - firstYear + 1;
+  return {
+    left: round2(((span.from - firstYear) / cells) * 100),
+    width: round2(((span.to - span.from + 1) / cells) * 100),
+  };
+}
+
+/** Where the selected year's mark sits on the years strip: the middle of that year's cell. */
+export function yearMarkPercent(year: number, firstYear: number, lastYear: number): number {
+  return round2(((year - firstYear + 0.5) / (lastYear - firstYear + 1)) * 100);
+}

@@ -1,8 +1,14 @@
 import type { Tenant } from '../data/types';
-import { tenantDetailLine } from '../lib/tenants';
+import { isSurvivor, tenantDetailLine, tenantSpan } from '../lib/tenants';
+import { YearsTrack } from './YearsTrack';
 
 type Props = {
   tenant: Tenant;
+  /** The year selected on the slider. */
+  year: number;
+  /** First and last year of the data, for the "here since" rule and the years track. */
+  firstYear: number;
+  lastYear: number;
   /** The registry start year is the selected year: shows the New badge. */
   isNew?: boolean;
   /** The registry end year is the selected year: shows the Closed badge. */
@@ -11,14 +17,20 @@ type Props = {
   muted?: boolean;
 };
 
-/** One tenant: the name with its badges, then the muted `<type> · <years>` line. */
-export function TenantRow({ tenant, isNew = false, isClosed = false, muted = false }: Props) {
+/** One tenant: the name with its badges, the muted `<type> · <years>` line, and the years track. */
+export function TenantRow({ tenant, year, firstYear, lastYear, isNew = false, isClosed = false, muted = false }: Props) {
+  const span = tenantSpan(tenant, firstYear, lastYear);
   return (
     <li className={muted ? 'tenant-row tenant-row-muted' : 'tenant-row'}>
       <div className="tenant-title">
         <span className="tenant-name" data-testid="tenant-name">
           {tenant.name}
         </span>
+        {!muted && isSurvivor(tenant, firstYear) && (
+          <span className="badge badge-here-since" data-testid="badge-here-since">
+            {`Here since ${tenant.start}`}
+          </span>
+        )}
         {isNew && (
           <span className="badge badge-new" data-testid="badge-new">
             New
@@ -33,6 +45,7 @@ export function TenantRow({ tenant, isNew = false, isClosed = false, muted = fal
       <span className="tenant-detail" data-testid="tenant-detail">
         {tenantDetailLine(tenant)}
       </span>
+      {span && <YearsTrack span={span} year={year} firstYear={firstYear} lastYear={lastYear} />}
     </li>
   );
 }
