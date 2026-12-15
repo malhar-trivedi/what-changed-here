@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BuildingCollection, Meta, Tenant, Timelines } from '../data/types';
-import { barHeightPx, columnFraction, turnoverByYear, turnoverScale } from './turnover';
+import { barHeightPx, columnFraction, turnoverByYear, turnoverScale, turnoverSummary } from './turnover';
 
 const tenant = (overrides: Partial<Tenant>): Tenant => ({
   name: 'Tenant',
@@ -79,6 +79,17 @@ describe('turnoverScale', () => {
   it('is at least 1, so empty data never divides by zero', () => {
     expect(turnoverScale([])).toBe(1);
     expect(turnoverScale([{ year: 2014, arrivals: 0, departures: 0 }])).toBe(1);
+  });
+});
+
+describe('turnoverSummary', () => {
+  it('says the year, how many registered and how many closed', () => {
+    expect(turnoverSummary({ year: 2020, arrivals: 777, departures: 1101 })).toBe('2020: 777 registered, 1101 closed');
+  });
+
+  it('says zero rather than leaving a count out', () => {
+    expect(turnoverSummary({ year: 2014, arrivals: 0, departures: 0 })).toBe('2014: 0 registered, 0 closed');
+    expect(turnoverSummary({ year: 2019, arrivals: 0, departures: 1 })).toBe('2019: 0 registered, 1 closed');
   });
 });
 

@@ -1,5 +1,5 @@
 import { render, screen, within } from '@testing-library/react';
-import type { TurnoverRow } from '../lib/turnover';
+import { turnoverSummary, type TurnoverRow } from '../lib/turnover';
 import { TurnoverStrip } from './TurnoverStrip';
 
 const rows: TurnoverRow[] = [
@@ -48,6 +48,12 @@ describe('TurnoverStrip', () => {
   it('says what each column holds when hovered', () => {
     render(<TurnoverStrip rows={rows} year={2015} />);
     expect(screen.getAllByTestId('turnover-col')[1]).toHaveAttribute('title', '2015: 5 registered, 10 closed');
+  });
+
+  it('titles every column with the same summary the slider announces', () => {
+    render(<TurnoverStrip rows={rows} year={2015} />);
+    const titles = screen.getAllByTestId('turnover-col').map((column) => column.getAttribute('title'));
+    expect(titles).toEqual(rows.map((row) => turnoverSummary(row)));
   });
 
   it('places the first column on the first thumb position and the last on the last', () => {

@@ -316,6 +316,122 @@ describe('MapView', () => {
       map.emit('mouseleave', 'buildings-fill');
       expect(map.canvas.style.cursor).toBe('');
     });
+
+    describe('after the camera moves under a still pointer', () => {
+      const moveTo = (map: ReturnType<typeof lastMap>, id: string | null, point = { x: 5, y: 6 }) =>
+        map.emit('mousemove', 'buildings-fill', {
+          point,
+          features: id === null ? [] : [{ properties: { id } }],
+        });
+
+      it('moves the hover line to the building now under the last pointer position', () => {
+        const { map } = renderMap();
+        map.emit('load');
+        moveTo(map, 'b1');
+        map.queryResult = [{ properties: { id: 'b2' } }];
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).toHaveBeenCalledWith({ x: 5, y: 6 }, { layers: ['buildings-fill'] });
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter('b2'));
+      });
+
+      it('clears the hover line and the pointer cursor when nothing is under the pointer any more', () => {
+        const { map } = renderMap();
+        map.emit('load');
+        moveTo(map, 'b1');
+        map.emit('mouseenter', 'buildings-fill');
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.queryResult = [];
+        map.emit('moveend');
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter(null));
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('shows the pointer cursor when a building has moved under the pointer', () => {
+        const { map } = renderMap();
+        map.emit('load');
+        moveTo(map, null);
+        expect(map.canvas.style.cursor).toBe('');
+        map.queryResult = [{ properties: { id: 'b1' } }];
+        map.emit('moveend');
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter('b1'));
+        expect(map.canvas.style.cursor).toBe('pointer');
+      });
+
+      it('does not touch the hover line again while the same building is still under the pointer', () => {
+        const { map } = renderMap();
+        map.emit('load');
+        moveTo(map, 'b1');
+        map.queryResult = [{ properties: { id: 'b1' } }];
+        map.emit('moveend');
+        map.emit('moveend');
+        expect(hoverCalls(map)).toHaveLength(1);
+      });
+
+      it('forgets the pointer when the mouse leaves the buildings', () => {
+        const { map } = renderMap();
+        map.emit('load');
+        moveTo(map, 'b1');
+        map.emit('mouseleave', 'buildings-fill');
+        const hoverCallsBefore = hoverCalls(map).length;
+        map.queryResult = [{ properties: { id: 'b2' } }];
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
+        expect(hoverCalls(map)).toHaveLength(hoverCallsBefore);
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('does nothing before the mouse has moved over the map', () => {
+        const { map } = renderMap();
+        map.emit('load');
+        map.queryResult = [{ properties: { id: 'b1' } }];
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
+        expect(hoverCalls(map)).toHaveLength(0);
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('does nothing before the style has loaded', () => {
+        const { map } = renderMap();
+        moveTo(map, 'b1');
+        map.queryResult = [{ properties: { id: 'b2' } }];
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
+        expect(map.setFilter).not.toHaveBeenCalled();
+        expect(map.canvas.style.cursor).toBe('');
+      });
+    });
+
+    describe('on a device that cannot hover', () => {
+      it('asks whether the primary input can hover', () => {
+        const matchMedia = vi.fn(() => ({ matches: true }));
+        vi.stubGlobal('matchMedia', matchMedia);
+        const { map } = renderMap();
+        map.emit('load');
+        expect(matchMedia).toHaveBeenCalledWith('(hover: hover)');
+      });
+
+      it('ignores mouse moves and camera moves', () => {
+        vi.stubGlobal('matchMedia', () => ({ matches: false }));
+        const { map } = renderMap();
+        map.emit('load');
+        hover(map, 'b1');
+        map.emit('mousemove', 'buildings-fill', { point: { x: 5, y: 6 }, features: [{ properties: { id: 'b1' } }] });
+        map.queryResult = [{ properties: { id: 'b2' } }];
+        map.emit('moveend');
+        expect(hoverCalls(map)).toHaveLength(0);
+        expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
+      });
+
+      it('still shows the pointer cursor on mouseenter and clears it on mouseleave', () => {
+        vi.stubGlobal('matchMedia', () => ({ matches: false }));
+        const { map } = renderMap();
+        map.emit('load');
+        map.emit('mouseenter', 'buildings-fill');
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.emit('mouseleave', 'buildings-fill');
+        expect(map.canvas.style.cursor).toBe('');
+      });
+    });
   });
 
   describe('camera', () => {

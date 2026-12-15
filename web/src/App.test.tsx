@@ -235,6 +235,56 @@ describe('App', () => {
     expect(column(2020)).toHaveAttribute('data-selected', 'false');
   });
 
+  describe('year slider value text', () => {
+    // The strip is mouse-only and hidden from screen readers, so the range says the same thing out loud.
+    const stripTitle = (year: number): string | null => {
+      const found = screen
+        .getAllByTestId('turnover-col')
+        .find((element) => element.getAttribute('data-year') === String(year));
+      if (!found) throw new Error(`no strip column for ${year}`);
+      return found.getAttribute('title');
+    };
+
+    it('says the counts of the selected year, the same words as that year in the strip', async () => {
+      stubData();
+      render(<App />);
+      const slider = await screen.findByRole('slider', { name: 'Year' });
+      expect(stripTitle(2020)).toBe('2020: 0 registered, 0 closed');
+      expect(slider).toHaveAttribute('aria-valuetext', stripTitle(2020));
+    });
+
+    it('follows the slider to another year', async () => {
+      stubData();
+      render(<App />);
+      const slider = await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.change(slider, { target: { value: '2019' } });
+      expect(stripTitle(2019)).toBe('2019: 0 registered, 1 closed');
+      expect(slider).toHaveAttribute('aria-valuetext', stripTitle(2019));
+      fireEvent.change(slider, { target: { value: '2016' } });
+      expect(stripTitle(2016)).toBe('2016: 1 registered, 0 closed');
+      expect(slider).toHaveAttribute('aria-valuetext', stripTitle(2016));
+    });
+
+    it('follows playback year by year', async () => {
+      stubData();
+      render(<App />);
+      const slider = await screen.findByRole('slider', { name: 'Year' });
+      vi.useFakeTimers();
+      fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+      act(() => {
+        vi.advanceTimersByTime(PLAYBACK_INTERVAL_MS);
+      });
+      expect(screen.getByTestId('year-numeral')).toHaveTextContent('2021');
+      expect(slider).toHaveAttribute('aria-valuetext', stripTitle(2021));
+      act(() => {
+        vi.advanceTimersByTime(PLAYBACK_INTERVAL_MS * 3);
+      });
+      expect(screen.getByTestId('year-numeral')).toHaveTextContent('2024');
+      expect(stripTitle(2024)).toBe('2024: 1 registered, 0 closed');
+      expect(slider).toHaveAttribute('aria-valuetext', stripTitle(2024));
+    });
+  });
+
   it('shows the legend for the selected year and the area of the data', async () => {
     stubData();
     render(<App />);

@@ -8,7 +8,7 @@ import { YearSlider } from './components/YearSlider';
 import type { Bundle } from './data/load';
 import type { Tenant } from './data/types';
 import { useBundle } from './data/useBundle';
-import { turnoverByYear } from './lib/turnover';
+import { turnoverByYear, turnoverSummary } from './lib/turnover';
 import { usePlayback } from './lib/usePlayback';
 import { initialYear } from './lib/years';
 
@@ -52,6 +52,8 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
     () => turnoverByYear(timelines, meta.first_year, meta.last_year),
     [timelines, meta.first_year, meta.last_year],
   );
+  // The strip is mouse-only and hidden from screen readers, so the slider says the selected year's counts itself.
+  const selectedRow = turnover.find((row) => row.year === year);
   const playback = usePlayback({ year, min: meta.first_year, max: meta.last_year, onChange: setYear });
   const { stop } = playback;
   // Taking the slider by hand ends playback; it never fights the user for the year.
@@ -93,6 +95,7 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
             onChange={handleYearChange}
             onTogglePlay={playback.toggle}
             strip={<TurnoverStrip rows={turnover} year={year} />}
+            valueText={selectedRow ? turnoverSummary(selectedRow) : undefined}
           />
           <Footer registryAsOf={meta.registry_as_of} overtureRelease={meta.overture_release} />
         </div>

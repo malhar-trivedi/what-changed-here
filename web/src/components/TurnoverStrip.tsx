@@ -4,6 +4,7 @@ import {
   barHeightPx,
   columnFraction,
   turnoverScale,
+  turnoverSummary,
   type TurnoverRow,
 } from '../lib/turnover';
 
@@ -35,7 +36,7 @@ export function TurnoverStrip({ rows, year }: Props) {
           data-testid="turnover-col"
           data-year={row.year}
           data-selected={row.year === year}
-          title={`${row.year}: ${row.arrivals} registered, ${row.departures} closed`}
+          title={turnoverSummary(row)}
           style={{ '--at': columnFraction(index, rows.length) } as CSSProperties}
         >
           <div className="turnover-half turnover-half-up">

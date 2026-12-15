@@ -10,6 +10,8 @@ type Props = {
   onTogglePlay: () => void;
   /** Shown above the range in the same column, such as the turnover strip. */
   strip?: ReactNode;
+  /** What a screen reader says for the selected year instead of the bare number, as `aria-valuetext`. */
+  valueText?: string;
 };
 
 function PlayIcon() {
@@ -29,7 +31,7 @@ function PauseIcon() {
   );
 }
 
-export function YearSlider({ year, min, max, playing, onChange, onTogglePlay, strip }: Props) {
+export function YearSlider({ year, min, max, playing, onChange, onTogglePlay, strip, valueText }: Props) {
   return (
     <div className="year-slider">
       <button
@@ -56,6 +58,7 @@ export function YearSlider({ year, min, max, playing, onChange, onTogglePlay, st
           max={max}
           step={1}
           value={year}
+          aria-valuetext={valueText}
           onChange={(event) => onChange(Number(event.target.value))}
         />
       </div>

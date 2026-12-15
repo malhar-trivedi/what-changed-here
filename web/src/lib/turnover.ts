@@ -25,6 +25,14 @@ export function turnoverByYear(timelines: Timelines, firstYear: number, lastYear
   return rows;
 }
 
+/**
+ * One year in words, for the strip's hover title and the slider's `aria-valuetext`, so a mouse user and a screen
+ * reader user are told the same thing.
+ */
+export function turnoverSummary(row: TurnoverRow): string {
+  return `${row.year}: ${row.arrivals} registered, ${row.departures} closed`;
+}
+
 /** The largest arrival or departure count of any year; at least 1 so it is always safe to divide by. */
 export function turnoverScale(rows: readonly TurnoverRow[]): number {
   let largest = 1;

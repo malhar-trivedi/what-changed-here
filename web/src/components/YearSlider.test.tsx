@@ -47,6 +47,27 @@ describe('YearSlider', () => {
   });
 });
 
+describe('YearSlider value text', () => {
+  it('gives the range the text a screen reader should say for the year', () => {
+    render(<YearSlider {...baseProps} valueText="2020: 777 registered, 1101 closed" />);
+    expect(screen.getByRole('slider', { name: 'Year' })).toHaveAttribute(
+      'aria-valuetext',
+      '2020: 777 registered, 1101 closed',
+    );
+  });
+
+  it('follows the text when it changes', () => {
+    const { rerender } = render(<YearSlider {...baseProps} valueText="2020: 777 registered, 1101 closed" />);
+    rerender(<YearSlider {...baseProps} year={2021} valueText="2021: 5 registered, 6 closed" />);
+    expect(screen.getByRole('slider', { name: 'Year' })).toHaveAttribute('aria-valuetext', '2021: 5 registered, 6 closed');
+  });
+
+  it('leaves the attribute off without it, so the plain year is read', () => {
+    render(<YearSlider {...baseProps} />);
+    expect(screen.getByRole('slider', { name: 'Year' })).not.toHaveAttribute('aria-valuetext');
+  });
+});
+
 describe('YearSlider strip slot', () => {
   it('puts what it is given in the same column as the range, so the two line up', () => {
     render(<YearSlider {...baseProps} strip={<div data-testid="strip" />} />);

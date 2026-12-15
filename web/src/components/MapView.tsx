@@ -1,4 +1,4 @@
-import { AttributionControl, Map as MapLibreMap } from 'maplibre-gl';
+import { AttributionControl, Map as MapLibreMap, type PointLike } from 'maplibre-gl';
 import { useEffect, useRef } from 'react';
 import type { BuildingCollection } from '../data/types';
 import { pickBuildingId } from '../lib/buildingId';
@@ -29,6 +29,9 @@ type Props = {
   selectedId: string | null;
   onSelect: (id: string | null) => void;
 };
+
+/** Whether the primary input can hover. jsdom has no matchMedia, so tests default to true. */
+const canHover = () => typeof window.matchMedia !== 'function' || window.matchMedia('(hover: hover)').matches;
 
 export function MapView({ buildings, year, selectedId, onSelect }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -90,21 +93,33 @@ export function MapView({ buildings, year, selectedId, onSelect }: Props) {
         map.easeTo(selectionCamera({ center, zoom, width: window.innerWidth, height: window.innerHeight }));
       }
     });
-    // The hover line follows the mouse only; touch screens never fire these. Moves fire constantly,
-    // so the map is touched only when the hovered building changes.
+    // The hover line is for devices that can hover. Moves fire constantly, so the map is touched only
+    // when the hovered building changes. A camera move under a still pointer fires no mouse event, so
+    // `moveend` re-checks what is under the last known pointer position.
     let hoveredId: string | null = null;
+    let pointer: PointLike | null = null;
     const setHovered = (id: string | null) => {
       if (id === hoveredId || !readyMap.current) return;
       hoveredId = id;
       map.setFilter(HOVER_LAYER_ID, idFilter(id));
     };
-    map.on('mousemove', FILL_LAYER_ID, (event) => {
-      setHovered(pickBuildingId(event.features ?? []));
-    });
+    if (canHover()) {
+      map.on('mousemove', FILL_LAYER_ID, (event) => {
+        pointer = event.point;
+        setHovered(pickBuildingId(event.features ?? []));
+      });
+      map.on('moveend', () => {
+        if (!pointer || !readyMap.current) return;
+        const id = pickBuildingId(map.queryRenderedFeatures(pointer, { layers: [FILL_LAYER_ID] }));
+        setHovered(id);
+        map.getCanvas().style.cursor = id === null ? '' : 'pointer';
+      });
+    }
     map.on('mouseenter', FILL_LAYER_ID, () => {
       map.getCanvas().style.cursor = 'pointer';
     });
     map.on('mouseleave', FILL_LAYER_ID, () => {
+      pointer = null;
       map.getCanvas().style.cursor = '';
       setHovered(null);
     });
