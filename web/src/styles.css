@@ -1,0 +1,214 @@
+:root {
+  --ink: #1d2a2c;
+  --muted: #5b6b6e;
+  --panel: #ffffff;
+  --line: #e3e8e9;
+  --shadow: 0 2px 10px rgba(20, 35, 38, 0.25);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  color: var(--ink);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.app {
+  position: fixed;
+  inset: 0;
+}
+
+.map {
+  width: 100%;
+  height: 100%;
+}
+
+.app-title {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 2;
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 15px;
+  font-weight: 600;
+  background: var(--panel);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+
+/* Slider panel at the bottom center; on narrow screens the building sheet stacks above it. */
+.bottom-stack {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 16px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(560px, calc(100vw - 32px));
+  margin: 0 auto;
+}
+
+.bottom-bar {
+  padding: 12px 16px 8px;
+  background: var(--panel);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.year-slider {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.year-numeral {
+  min-width: 4ch;
+  font-size: 44px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.year-range {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
+.footer {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.no-wrap {
+  white-space: nowrap;
+}
+
+.building-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: 45vh;
+  overflow: hidden;
+  background: var(--panel);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+/* Narrow screens: keep MapLibre's attribution from running under the title. */
+@media (max-width: 639px) {
+  .maplibregl-ctrl-top-right {
+    top: 44px;
+  }
+}
+
+/* Wide screens: a right-hand panel that stops above the slider panel. */
+@media (min-width: 640px) {
+  .building-panel {
+    position: fixed;
+    top: 56px;
+    right: 16px;
+    bottom: 128px;
+    width: 360px;
+    max-height: none;
+  }
+}
+
+.building-panel-header {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 8px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.building-address {
+  margin: 0 0 2px;
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.tenant-count {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.close-button {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 28px;
+  line-height: 1;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.close-button:hover {
+  background: var(--line);
+}
+
+.tenant-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.tenant-row {
+  display: grid;
+  gap: 2px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tenant-name {
+  font-weight: 600;
+}
+
+.tenant-years,
+.tenant-category {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.screen-message {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  padding: 24px;
+  margin: 0;
+  font-size: 18px;
+  text-align: center;
+}
+
+.screen-message h1 {
+  margin: 0;
+  font-size: 22px;
+}
+
+.screen-message p {
+  margin: 0;
+}
