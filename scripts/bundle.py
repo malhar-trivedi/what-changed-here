@@ -20,7 +20,9 @@ AREA = "mission"
 FIRST_YEAR = 2014
 CLOSED_UNKNOWN = "closed_unknown"
 BRIDGE_COLUMNS = ["uniqueid", "building_gers_id", "place_gers_id", "match_method", "score",
-                  "distance_m"]
+                  "distance_m", "address_agrees"]
+PUBLIC_TENANT_KEYS = ("name", "address", "start", "end", "status", "category", "type", "place",
+                      "storefront", "place_status")
 
 
 def tenant_sort_key(tenant):
@@ -29,16 +31,17 @@ def tenant_sort_key(tenant):
             tenant["uniqueid"])
 
 
-def year_codes(tenants, last_year):
+def year_codes(tenants, last_year, prefix="y"):
     """{'y2014': code, ...}: 1 for an arrival that year, 2 for a departure, 3 for both.
 
     Administratively closed rows are left out of both: their dates are not real events.
+    `prefix` names the properties: "y" for all tenants, "s" when given the storefront tenants only.
     """
     counted = [t for t in tenants if t["status"] != CLOSED_UNKNOWN]
     arrivals = {t["start"] for t in counted if t["start"] is not None}
     departures = {t["end"] for t in counted if t["end"] is not None}
     return {
-        f"y{year}": (year in arrivals) + 2 * (year in departures)
+        f"{prefix}{year}": (year in arrivals) + 2 * (year in departures)
         for year in range(FIRST_YEAR, last_year + 1)
     }
 
@@ -63,14 +66,15 @@ def load_tenants(con):
     """All tenants grouped by building id, each list already in timeline order."""
     cur = con.execute(
         "SELECT building_gers_id, uniqueid, name, address, start_year, end_year, status, "
-        "category, type, place_gers_id FROM tenants"
+        "category, type, place_gers_id, storefront, place_status FROM tenants"
     )
     by_building = defaultdict(list)
-    for (building, uniqueid, name, address, start, end, status, category, type_,
-         place) in cur.fetchall():
+    for (building, uniqueid, name, address, start, end, status, category, type_, place,
+         storefront, place_status) in cur.fetchall():
         by_building[building].append({
             "uniqueid": uniqueid, "name": name, "address": address, "start": start, "end": end,
             "status": status, "category": category, "type": type_, "place": place,
+            "storefront": storefront, "place_status": place_status,
         })
     for tenants in by_building.values():
         tenants.sort(key=tenant_sort_key)
@@ -94,12 +98,14 @@ def load_geometries(con):
 def bridge_rows(con):
     cur = con.execute(
         "SELECT rb.uniqueid, rb.building_gers_id, rp.place_gers_id, rb.match_method, "
-        "rp.score, rb.dist_m FROM reg_building rb LEFT JOIN reg_place rp USING (uniqueid)"
+        "rp.score, rb.dist_m, rp.address_agrees "
+        "FROM reg_building rb LEFT JOIN reg_place rp USING (uniqueid)"
     )
     rows = [
         [uniqueid, building, place or "", method,
-         "" if score is None else f"{score:.4f}", f"{dist_m:.1f}"]
-        for uniqueid, building, place, method, score, dist_m in cur.fetchall()
+         "" if score is None else f"{score:.4f}", f"{dist_m:.1f}",
+         "" if agrees is None else ("yes" if agrees else "no")]
+        for uniqueid, building, place, method, score, dist_m, agrees in cur.fetchall()
     ]
     rows.sort(key=lambda r: r[0])
     return rows
@@ -123,12 +129,12 @@ def build(db_path, out_dir, as_of, overture_release):
     features, timelines = [], []
     for building in sorted(by_building):
         tenants = by_building[building]
-        properties = {"id": building, "n": len(tenants), **year_codes(tenants, last_year)}
+        storefronts = [t for t in tenants if t["storefront"]]
+        properties = {"id": building, "n": len(tenants), **year_codes(tenants, last_year),
+                      "ns": len(storefronts), **year_codes(storefronts, last_year, prefix="s")}
         features.append(to_json(
             {"type": "Feature", "properties": properties, "geometry": geometries[building]}))
-        public = [{key: t[key] for key in
-                   ("name", "address", "start", "end", "status", "category", "type", "place")}
-                  for t in tenants]
+        public = [{key: t[key] for key in PUBLIC_TENANT_KEYS} for t in tenants]
         timelines.append(f"{to_json(building)}:{to_json(public)}")
 
     meta = {

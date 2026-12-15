@@ -1,7 +1,9 @@
 """Join the Mission registry snapshot to the Overture buildings and places.
 
 Runs sql/01_registry.sql, sql/02_join.sql and sql/03_tenants.sql in a DuckDB file and leaves the
-tables registry, mission, buildings, places, reg_building, reg_place and tenants in it.
+tables registry, mission, buildings, places, reg_building, reg_place and tenants in it. The
+place link check of 02_join.sql calls scripts/addresses.py, registered as the SQL function
+addresses_agree.
 
     python scripts/join.py --data-dir data --db build/work.duckdb --as-of 2026-12-14
 """
@@ -11,6 +13,8 @@ from datetime import date
 from pathlib import Path
 
 import duckdb
+
+from addresses import addresses_agree
 
 SQL_DIR = Path(__file__).resolve().parent.parent / "sql"
 SQL_FILES = ["01_registry.sql", "02_join.sql", "03_tenants.sql"]
@@ -29,6 +33,10 @@ def run(data_dir, db_path, as_of):
     con = duckdb.connect(str(db_path))
     try:
         con.execute("LOAD spatial")
+        # "special" null handling: a place without an address reaches the function as None
+        # (and never agrees) instead of making the whole result null.
+        con.create_function("addresses_agree", addresses_agree, ["VARCHAR", "VARCHAR"], "BOOLEAN",
+                            null_handling="special")
         for name in SQL_FILES:
             for statement in con.extract_statements((SQL_DIR / name).read_text(encoding="utf-8")):
                 con.execute(statement, {key: params[key] for key in statement.named_parameters})
