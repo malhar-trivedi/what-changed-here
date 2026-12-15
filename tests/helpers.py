@@ -1,0 +1,158 @@
+"""Builders for small synthetic Mission datasets, and a runner for the whole pipeline.
+
+A synthetic dataset has the same three input files as the real snapshot (registry.csv,
+mission_buildings.parquet, mission_places.parquet), with only the columns the pipeline reads.
+"""
+import csv
+import json
+from datetime import date
+from pathlib import Path
+
+import duckdb
+
+import bundle
+import join
+
+AS_OF = date(2026, 12, 14)
+OVERTURE_RELEASE = "2026-11-18.0"
+
+REGISTRY_COLUMNS = [
+    "uniqueid", "ownership_name", "dba_name", "full_business_address", "business_zip",
+    "self_reported_naics_code", "administratively_closed", "location_start_date",
+    "location_end_date", "location", "neighborhoods_analysis_boundaries",
+]
+ADMIN_CLOSED_FLAG = "***Administratively Closed"
+
+# Building squares sit on a 0.001 degree grid inside the Mission bbox. A building is 0.0002
+# degrees wide, roughly 17 m by 22 m, so a registry point at its center is well inside it.
+BASE_LON, BASE_LAT = -122.4200, 37.7600
+GRID_STEP = 0.001
+SIZE = 0.0002
+
+
+def cell(col, row):
+    """Lower-left corner (lon, lat) of the building square in grid cell (col, row)."""
+    return BASE_LON + col * GRID_STEP, BASE_LAT + row * GRID_STEP
+
+
+def center(col, row):
+    lon, lat = cell(col, row)
+    return lon + SIZE / 2, lat + SIZE / 2
+
+
+def square_wkt(lon, lat, size=SIZE):
+    return (
+        f"POLYGON(({lon} {lat},{lon + size} {lat},{lon + size} {lat + size},"
+        f"{lon} {lat + size},{lon} {lat}))"
+    )
+
+
+def iso(day):
+    """Registry timestamp as published by DataSF, from a YYYY-MM-DD string."""
+    return None if day is None else f"{day}T00:00:00.000"
+
+
+def registry_row(uniqueid, at, dba="Some Shop", owner="Some Owner", address="100 Valencia St",
+                 start="2018-05-01", end=None, admin_closed=False, hood="Mission", naics=None,
+                 location="from_at"):
+    """One registry row. `at` is a (lon, lat) pair; `location` overrides the WKT (or None)."""
+    wkt = f"POINT ({at[0]} {at[1]})" if location == "from_at" else location
+    return {
+        "uniqueid": uniqueid,
+        "ownership_name": owner,
+        "dba_name": dba,
+        "full_business_address": address,
+        "business_zip": "94110",
+        "self_reported_naics_code": naics,
+        "administratively_closed": ADMIN_CLOSED_FLAG if admin_closed else None,
+        "location_start_date": iso(start),
+        "location_end_date": iso(end),
+        "location": wkt,
+        "neighborhoods_analysis_boundaries": hood,
+    }
+
+
+def place_row(place_id, at, name, category="cafe", status="open"):
+    return {"id": place_id, "at": at, "name": name, "category": category, "status": status}
+
+
+def write_dataset(data_dir, registry, buildings, places=()):
+    """Write registry.csv and the two parquet files. `buildings` maps id -> WKT polygon."""
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    with open(data_dir / "registry.csv", "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=REGISTRY_COLUMNS)
+        writer.writeheader()
+        writer.writerows(registry)
+
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("CREATE TABLE b (id VARCHAR, wkt VARCHAR)")
+    for building_id, wkt in buildings.items():
+        con.execute("INSERT INTO b VALUES (?, ?)", [building_id, wkt])
+    con.execute(
+        "COPY (SELECT id, ST_GeomFromText(wkt) AS geometry FROM b ORDER BY id) "
+        "TO ? (FORMAT parquet)", [str(data_dir / "mission_buildings.parquet")],
+    )
+
+    con.execute(
+        "CREATE TABLE p (id VARCHAR, wkt VARCHAR, name VARCHAR, category VARCHAR, status VARCHAR)"
+    )
+    # DuckDB writes a zero-row parquet file without the geometry type, which then reads back as a
+    # BLOB. Real snapshots are never empty, so a placeholder far from the Mission stands in.
+    places = list(places) or [place_row("far_away", (-122.5, 37.5), "Far Away Place")]
+    for place in places:
+        lon, lat = place["at"]
+        con.execute(
+            "INSERT INTO p VALUES (?, ?, ?, ?, ?)",
+            [place["id"], f"POINT ({lon} {lat})", place["name"], place["category"], place["status"]],
+        )
+    con.execute(
+        """COPY (
+             SELECT id, ST_GeomFromText(wkt) AS geometry, 0.9::DOUBLE AS confidence,
+                    {'primary': name} AS names, status AS operating_status,
+                    category AS basic_category, [{'freeform': 'x'}] AS addresses
+             FROM p ORDER BY id
+           ) TO ? (FORMAT parquet)""", [str(data_dir / "mission_places.parquet")],
+    )
+    con.close()
+
+
+def run_join(workdir, registry, buildings, places=(), as_of=AS_OF):
+    """Write a synthetic dataset under `workdir` and run the join step. Returns the DuckDB path."""
+    workdir = Path(workdir)
+    write_dataset(workdir / "data", registry, buildings, places)
+    join.run(workdir / "data", workdir / "work.duckdb", as_of)
+    return workdir / "work.duckdb"
+
+
+def run_pipeline(workdir, registry, buildings, places=(), as_of=AS_OF):
+    """Run join then bundle on a synthetic dataset. Returns the bundle directory."""
+    workdir = Path(workdir)
+    db_path = run_join(workdir, registry, buildings, places, as_of)
+    out_dir = workdir / "bundle"
+    bundle.build(db_path, out_dir, as_of, OVERTURE_RELEASE)
+    return out_dir
+
+
+def read_bundle(out_dir):
+    """Parse the four bundle files into one dict."""
+    out_dir = Path(out_dir)
+    with open(out_dir / "bridge.csv", newline="", encoding="utf-8") as handle:
+        bridge = list(csv.DictReader(handle))
+    return {
+        "meta": json.loads((out_dir / "meta.json").read_text(encoding="utf-8")),
+        "geojson": json.loads((out_dir / "buildings.geojson").read_text(encoding="utf-8")),
+        "timelines": json.loads((out_dir / "timelines.json").read_text(encoding="utf-8")),
+        "bridge": bridge,
+    }
+
+
+def props_by_id(parsed):
+    return {f["properties"]["id"]: f["properties"] for f in parsed["geojson"]["features"]}
+
+
+def codes(props, first=2014, last=2026):
+    """The year codes of one feature as a {year: code} dict."""
+    return {y: props[f"y{y}"] for y in range(first, last + 1)}
