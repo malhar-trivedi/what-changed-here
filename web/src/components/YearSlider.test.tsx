@@ -47,6 +47,19 @@ describe('YearSlider', () => {
   });
 });
 
+describe('YearSlider strip slot', () => {
+  it('puts what it is given in the same column as the range, so the two line up', () => {
+    render(<YearSlider {...baseProps} strip={<div data-testid="strip" />} />);
+    const slider = screen.getByRole('slider', { name: 'Year' });
+    expect(screen.getByTestId('strip').parentElement).toBe(slider.parentElement);
+  });
+
+  it('works without one', () => {
+    render(<YearSlider {...baseProps} />);
+    expect(screen.getByRole('slider', { name: 'Year' })).toBeInTheDocument();
+  });
+});
+
 describe('YearSlider play button', () => {
   it('reads Play while paused', () => {
     render(<YearSlider {...baseProps} />);

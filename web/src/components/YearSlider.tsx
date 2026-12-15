@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 type Props = {
   year: number;
   min: number;
@@ -6,6 +8,8 @@ type Props = {
   playing: boolean;
   onChange: (year: number) => void;
   onTogglePlay: () => void;
+  /** Shown above the range in the same column, such as the turnover strip. */
+  strip?: ReactNode;
 };
 
 function PlayIcon() {
@@ -25,7 +29,7 @@ function PauseIcon() {
   );
 }
 
-export function YearSlider({ year, min, max, playing, onChange, onTogglePlay }: Props) {
+export function YearSlider({ year, min, max, playing, onChange, onTogglePlay, strip }: Props) {
   return (
     <div className="year-slider">
       <button
@@ -40,17 +44,21 @@ export function YearSlider({ year, min, max, playing, onChange, onTogglePlay }: 
       <output className="year-numeral" data-testid="year-numeral" htmlFor="year-range" aria-live="off">
         {year}
       </output>
-      <input
-        id="year-range"
-        className="year-range"
-        type="range"
-        aria-label="Year"
-        min={min}
-        max={max}
-        step={1}
-        value={year}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
+      {/* The strip and the range share one column, so the strip's columns line up with the thumb. */}
+      <div className="year-track">
+        {strip}
+        <input
+          id="year-range"
+          className="year-range"
+          type="range"
+          aria-label="Year"
+          min={min}
+          max={max}
+          step={1}
+          value={year}
+          onChange={(event) => onChange(Number(event.target.value))}
+        />
+      </div>
     </div>
   );
 }

@@ -188,6 +188,26 @@ describe('App', () => {
     expect(screen.getByTestId('map')).toHaveAttribute('data-year', '2017');
   });
 
+  it('shows registrations and closures per year above the slider, and marks the selected year', async () => {
+    stubData();
+    render(<App />);
+    const strip = await screen.findByRole('img', { name: 'Registrations and closures per year, 2014 to 2026' });
+    const column = (year: number) => {
+      const found = within(strip)
+        .getAllByTestId('turnover-col')
+        .find((element) => element.getAttribute('data-year') === String(year));
+      if (!found) throw new Error(`no strip column for ${year}`);
+      return found;
+    };
+    expect(column(2014)).toHaveAttribute('title', '2014: 1 registered, 0 closed');
+    expect(column(2016)).toHaveAttribute('title', '2016: 1 registered, 0 closed');
+    expect(column(2019)).toHaveAttribute('title', '2019: 0 registered, 1 closed');
+    expect(column(2020)).toHaveAttribute('data-selected', 'true');
+    fireEvent.change(screen.getByRole('slider', { name: 'Year' }), { target: { value: '2017' } });
+    expect(column(2017)).toHaveAttribute('data-selected', 'true');
+    expect(column(2020)).toHaveAttribute('data-selected', 'false');
+  });
+
   it('shows the legend for the selected year and the area of the data', async () => {
     stubData();
     render(<App />);

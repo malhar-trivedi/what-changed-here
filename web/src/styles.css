@@ -225,6 +225,83 @@ body,
   background: rgba(201, 168, 255, 0.28);
 }
 
+/* The strip and the range share this column, so the strip's columns line up with the thumb. */
+.year-track {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+
+/*
+ * Turnover strip: arrivals grow up from a center baseline, departures down. Each column sits where the
+ * slider thumb sits for that year (--at runs 0 to 1 along the track, inset by half a thumb on each side).
+ * It overlaps the empty top of the range's hit area so the two read as one control.
+ */
+.turnover-strip {
+  position: relative;
+  margin-bottom: -12px;
+}
+
+.turnover-strip::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--line);
+}
+
+.turnover-col {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--thumb-size) / 2 + (100% - var(--thumb-size)) * var(--at));
+  display: flex;
+  flex-direction: column;
+  width: calc((100% - var(--thumb-size)) / var(--steps) * 0.78);
+  border-radius: 4px;
+  transform: translateX(-50%);
+}
+
+.turnover-col:hover {
+  background: rgba(242, 245, 245, 0.08);
+}
+
+.turnover-col[data-selected='true'] {
+  background: rgba(201, 168, 255, 0.2);
+}
+
+.turnover-half {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+}
+
+.turnover-half-up {
+  align-items: flex-end;
+}
+
+.turnover-half-down {
+  align-items: flex-start;
+}
+
+.turnover-bar {
+  display: block;
+  width: 62%;
+  min-width: 3px;
+}
+
+.turnover-arrivals {
+  background: #2bb3a3;
+  border-radius: 2px 2px 0 0;
+}
+
+.turnover-departures {
+  background: #e8663d;
+  border-radius: 0 0 2px 2px;
+}
+
 /*
  * The range: a thin track and an accent thumb. The thumb size is a token because the turnover strip
  * above it lines its columns up with where the thumb sits.
