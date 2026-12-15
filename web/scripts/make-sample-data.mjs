@@ -1,16 +1,18 @@
-// Writes a small sample data bundle to web/public/data/ in the format of docs/bundle-contract.md.
-// It stands in for the real bundle while the app is built. Run: node scripts/make-sample-data.mjs
+// Writes a small sample data bundle in the format of docs/bundle-contract.md.
+// It stands in for the real bundle while the app is built.
+//   node scripts/make-sample-data.mjs        writes to web/public/data/
+//   import { writeSampleBundle }             writes to any directory (the tests use a temp dir)
 // Deterministic: running it twice produces identical files. All names are made up.
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REGISTRY_AS_OF = '2026-12-14';
 const OVERTURE_RELEASE = '2026-11-18.0';
 const FIRST_YEAR = 2014;
 const LAST_YEAR = Number(REGISTRY_AS_OF.slice(0, 4));
-const OUT_DIR = fileURLToPath(new URL('../public/data/', import.meta.url));
 
 // --- Tenants -------------------------------------------------------------------------------
 
@@ -186,7 +188,7 @@ function buildingId(index) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-function build() {
+function buildSampleBundle() {
   const places = layout();
   if (places.length !== SMALL_BUILDINGS.length) throw new Error('layout and tenant lists differ in length');
   const years = Array.from({ length: LAST_YEAR - FIRST_YEAR + 1 }, (_, i) => FIRST_YEAR + i);
@@ -224,9 +226,20 @@ function build() {
   return { meta, buildings, timelines };
 }
 
-const { meta, buildings, timelines } = build();
-mkdirSync(OUT_DIR, { recursive: true });
-writeFileSync(`${OUT_DIR}meta.json`, `${JSON.stringify(meta, null, 2)}\n`);
-writeFileSync(`${OUT_DIR}buildings.geojson`, `${JSON.stringify(buildings)}\n`);
-writeFileSync(`${OUT_DIR}timelines.json`, `${JSON.stringify(timelines)}\n`);
-console.log(`Wrote ${meta.building_count} buildings and ${meta.tenant_count} tenants to ${OUT_DIR}`);
+/** Writes meta.json, buildings.geojson and timelines.json into `outDir` (created if needed). */
+export function writeSampleBundle(outDir) {
+  const { meta, buildings, timelines } = buildSampleBundle();
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
+  writeFileSync(join(outDir, 'buildings.geojson'), `${JSON.stringify(buildings)}\n`);
+  writeFileSync(join(outDir, 'timelines.json'), `${JSON.stringify(timelines)}\n`);
+  return meta;
+}
+
+// Run directly (not imported): write the default location, web/public/data.
+const thisFile = fileURLToPath(import.meta.url);
+if (process.argv[1] && resolve(process.argv[1]) === thisFile) {
+  const outDir = join(dirname(thisFile), '..', 'public', 'data');
+  const meta = writeSampleBundle(outDir);
+  console.log(`Wrote ${meta.building_count} buildings and ${meta.tenant_count} tenants to ${outDir}`);
+}
