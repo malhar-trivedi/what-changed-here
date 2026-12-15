@@ -11,9 +11,8 @@ import pytest
 import bundle
 from helpers import (
     AS_OF, OVERTURE_RELEASE, SIZE, cell, center, codes, place_row, props_by_id, read_bundle,
-    registry_row, run_join, run_pipeline, square_wkt, write_dataset,
+    registry_row, run_join, run_pipeline, square_wkt, write_addresses, write_dataset,
 )
-from test_address_check import write_addresses
 
 REPO = Path(__file__).resolve().parent.parent
 BUNDLE_FILES = ["meta.json", "buildings.geojson", "timelines.json", "bridge.csv"]

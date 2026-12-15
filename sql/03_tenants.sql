@@ -10,7 +10,9 @@
 --             3. the NAICS sector name of the first two digits of self_reported_naics_code, when
 --                the code is all digits and those two digits are a real sector
 --             4. null
---   place_status: the linked place's operating_status (open, permanently_closed), else null
+--   place_status: the linked place's operating_status when it is open or permanently_closed;
+--                 null for any other value (Overture also has temporarily_closed) and when
+--                 the row is not linked
 --   storefront:   false when a non-storefront signal holds, unless an override applies (contract
 --                 section "Storefront"). Signals: self_reported_naics_code starts with 531; the
 --                 registry address contains '#' or one of the words apt, unit, ste, suite, fl,
@@ -57,7 +59,8 @@ base AS (
          ELSE 'open' END AS status,
     p.basic_category AS category,
     rp.place_gers_id,
-    p.operating_status AS place_status,
+    CASE WHEN p.operating_status IN ('open', 'permanently_closed') THEN p.operating_status END
+      AS place_status,
     nullif(trim(m.corridor), '') IS NOT NULL OR rp.place_gers_id IS NOT NULL AS storefront_override,
     COALESCE(left(nullif(trim(m.naics), ''), 3) = '531', false)
       OR COALESCE(regexp_matches(m.address,

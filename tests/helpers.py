@@ -80,9 +80,30 @@ def registry_row(uniqueid, at, dba="Some Shop", owner="Some Owner", address="100
 
 
 def place_row(place_id, at, name, category="cafe", status="open", address="x"):
-    """One Overture place. `address` is the freeform text of its first address (None for none)."""
+    """One Overture place. `address` is the freeform text of its first address (None for none).
+
+    The default address "x" agrees with no registry address. The place link checks keep a link
+    scoring under 0.95 only when the addresses agree, so a test whose name pair scores under 0.95
+    must pass an explicit `address=` that agrees with the registry row's address.
+    """
     return {"id": place_id, "at": at, "name": name, "category": category, "status": status,
             "address": address}
+
+
+def write_addresses(path, points):
+    """Write a parquet file shaped like the Overture addresses theme (the columns the check reads
+    plus unit). `points` is [(number, street, (lon, lat))], each optionally followed by a unit."""
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("CREATE TABLE a (id VARCHAR, street VARCHAR, number VARCHAR, unit VARCHAR, "
+                "wkt VARCHAR)")
+    for index, (number, street, (lon, lat), *unit) in enumerate(points):
+        con.execute("INSERT INTO a VALUES (?, ?, ?, ?, ?)",
+                    [f"a{index}", street, number, unit[0] if unit else None,
+                     f"POINT ({lon} {lat})"])
+    con.execute("COPY (SELECT id, street, number, unit, ST_GeomFromText(wkt) AS geometry "
+                "FROM a ORDER BY id) TO ? (FORMAT parquet)", [str(path)])
+    con.close()
 
 
 def write_dataset(data_dir, registry, buildings, places=()):
