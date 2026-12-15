@@ -1,0 +1,13 @@
+.DS_Store
+.venv/
+data/
+build/
+*.duckdb
+.superpowers/
+.worktrees/
+node_modules/
+web/dist/
+results/*.log
+results/*.done
+__pycache__/
+.pytest_cache/
