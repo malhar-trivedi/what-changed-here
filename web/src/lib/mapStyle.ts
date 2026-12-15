@@ -18,6 +18,8 @@ export const FILL_LAYER_ID = 'buildings-fill';
 /** The selection outline is a dark casing under a lavender line, both filtered to the selected id. */
 export const OUTLINE_CASING_LAYER_ID = 'buildings-outline-casing';
 export const OUTLINE_LAYER_ID = 'buildings-outline';
+/** A thin line around the building under the mouse, drawn under the selection outline. */
+export const HOVER_LAYER_ID = 'buildings-hover';
 /** The dashed rectangle that bounds every building, drawn under the building layers. */
 export const COVERAGE_SOURCE_ID = 'coverage';
 export const COVERAGE_LAYER_ID = 'coverage-outline';
@@ -31,6 +33,8 @@ export const CHANGE_COLORS = {
 } as const;
 
 export const CASING_COLOR = '#1F2A2E';
+/** The panel's dark teal: a near-white line would vanish on the light basemap. */
+export const HOVER_COLOR = '#1F3A42';
 export const COVERAGE_COLOR = '#6E8388';
 
 const CHANGED_OPACITY = 0.85;
@@ -56,7 +60,10 @@ export function fillOpacityExpression(year: number): ExpressionSpecification {
   return ['match', ['get', yearProperty(year)], [1, 2, 3], CHANGED_OPACITY, UNCHANGED_OPACITY];
 }
 
-/** Outline layer filter that matches only the selected building (nothing when null). */
-export function selectedOutlineFilter(selectedId: string | null): FilterSpecification {
-  return ['==', ['get', 'id'], selectedId ?? ''];
+/** Layer filter that matches only the building with this id (nothing when null). */
+export function idFilter(id: string | null): FilterSpecification {
+  return ['==', ['get', 'id'], id ?? ''];
 }
+
+/** Outline layer filter that matches only the selected building (nothing when null). */
+export const selectedOutlineFilter = idFilter;

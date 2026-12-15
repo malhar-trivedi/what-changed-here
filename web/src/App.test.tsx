@@ -124,6 +124,15 @@ describe('App', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Loading');
   });
 
+  it('shows a Reload button on the error screen that reloads the page', async () => {
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    stubData('timelines.json');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload' }));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a readable error naming the file that failed', async () => {
     stubData('timelines.json');
     render(<App />);
@@ -141,6 +150,24 @@ describe('App', () => {
     expect(screen.getByTestId('map')).toHaveAttribute('data-features', '2');
     expect(container).toHaveTextContent('Registry as of 2026-12-14 · Overture release 2026-11-18.0');
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+  });
+
+  it('invites a click until the first building has been selected, and not again after', async () => {
+    stubData();
+    render(<App />);
+    const hint = await screen.findByTestId('map-hint');
+    expect(hint).toHaveTextContent('Click a building to see who was registered there.');
+    expect(hint).toHaveAttribute('role', 'note');
+    fireEvent.click(screen.getByText('pick b1'));
+    expect(screen.queryByTestId('map-hint')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('pick nothing'));
+    expect(screen.queryByTestId('map-hint')).not.toBeInTheDocument();
+  });
+
+  it('keeps the loading message readable', () => {
+    stubData();
+    render(<App />);
+    expect(screen.getByRole('status')).toHaveTextContent('Loading map data…');
   });
 
   it('passes the slider year to the map', async () => {

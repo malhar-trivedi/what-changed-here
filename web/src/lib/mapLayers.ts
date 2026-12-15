@@ -6,11 +6,14 @@ import {
   COVERAGE_LAYER_ID,
   COVERAGE_SOURCE_ID,
   FILL_LAYER_ID,
+  HOVER_COLOR,
+  HOVER_LAYER_ID,
   OUTLINE_CASING_LAYER_ID,
   OUTLINE_LAYER_ID,
   SOURCE_ID,
   fillColorExpression,
   fillOpacityExpression,
+  idFilter,
   selectedOutlineFilter,
 } from './mapStyle';
 
@@ -20,6 +23,15 @@ export const fillLayer = (year: number): FillLayerSpecification => ({
   type: 'fill',
   source: SOURCE_ID,
   paint: { 'fill-color': fillColorExpression(year), 'fill-opacity': fillOpacityExpression(year) },
+});
+
+/** A thin dark line around the building under the mouse (nothing when none is hovered). */
+export const hoverLayer = (hoveredId: string | null): LineLayerSpecification => ({
+  id: HOVER_LAYER_ID,
+  type: 'line',
+  source: SOURCE_ID,
+  filter: idFilter(hoveredId),
+  paint: { 'line-color': HOVER_COLOR, 'line-width': 1.5 },
 });
 
 /** Wide dark line under the lavender one, so the selection stands out on any fill. */

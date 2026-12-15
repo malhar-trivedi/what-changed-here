@@ -17,9 +17,10 @@ export default function App() {
 
   if (state.status === 'loading') {
     return (
-      <p className="screen-message" role="status">
+      <div className="screen-message" role="status">
+        <span className="screen-pulse" aria-hidden="true" />
         Loading map data…
-      </p>
+      </div>
     );
   }
   if (state.status === 'error') {
@@ -27,6 +28,9 @@ export default function App() {
       <div className="screen-message" role="alert">
         <h1>What Changed Here</h1>
         <p>{state.message}</p>
+        <button type="button" className="reload-button" onClick={() => window.location.reload()}>
+          Reload
+        </button>
       </div>
     );
   }
@@ -38,6 +42,12 @@ const NO_TENANTS: readonly Tenant[] = [];
 function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) {
   const [year, setYear] = useState(() => initialYear(meta));
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The invitation to click stays until the first building has been picked, then never returns.
+  const [everSelected, setEverSelected] = useState(false);
+  const handleSelect = useCallback((id: string | null) => {
+    setSelectedId(id);
+    if (id !== null) setEverSelected(true);
+  }, []);
   const turnover = useMemo(
     () => turnoverByYear(timelines, meta.first_year, meta.last_year),
     [timelines, meta.first_year, meta.last_year],
@@ -55,8 +65,13 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
 
   return (
     <div className="app">
-      <MapView buildings={buildings} year={year} selectedId={selectedId} onSelect={setSelectedId} />
+      <MapView buildings={buildings} year={year} selectedId={selectedId} onSelect={handleSelect} />
       <h1 className="app-title">What Changed Here</h1>
+      {!everSelected && (
+        <p className="map-hint" role="note" data-testid="map-hint">
+          Click a building to see who was registered there.
+        </p>
+      )}
       <Legend year={year} area={meta.area} />
       <div className="bottom-stack">
         {selectedId !== null && (

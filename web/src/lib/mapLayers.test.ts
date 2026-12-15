@@ -1,5 +1,5 @@
-import { fillColorExpression, fillOpacityExpression, selectedOutlineFilter } from './mapStyle';
-import { coverageLayer, fillLayer, outlineCasingLayer, outlineLayer } from './mapLayers';
+import { fillColorExpression, fillOpacityExpression, idFilter, selectedOutlineFilter } from './mapStyle';
+import { coverageLayer, fillLayer, hoverLayer, outlineCasingLayer, outlineLayer } from './mapLayers';
 
 describe('fillLayer', () => {
   it('colors the buildings by the selected year', () => {
@@ -47,5 +47,26 @@ describe('coverageLayer', () => {
       source: 'coverage',
       paint: { 'line-color': '#6E8388', 'line-width': 1, 'line-dasharray': [2, 2] },
     });
+  });
+});
+
+describe('hoverLayer', () => {
+  it('is a thin dark teal line around the hovered building only', () => {
+    expect(hoverLayer('b1')).toEqual({
+      id: 'buildings-hover',
+      type: 'line',
+      source: 'buildings',
+      filter: idFilter('b1'),
+      paint: { 'line-color': '#1F3A42', 'line-width': 1.5 },
+    });
+  });
+
+  it('matches nothing when no building is hovered', () => {
+    expect(hoverLayer(null).filter).toEqual(idFilter(null));
+  });
+
+  it('uses the same building id test as the selection outline', () => {
+    expect(idFilter('b1')).toEqual(selectedOutlineFilter('b1'));
+    expect(idFilter(null)).toEqual(['==', ['get', 'id'], '']);
   });
 });

@@ -1,7 +1,7 @@
 import { render } from '@testing-library/react';
 import type { BuildingCollection } from '../data/types';
 import { boundsRectangle } from '../lib/geometry';
-import { fillColorExpression, fillOpacityExpression, selectedOutlineFilter } from '../lib/mapStyle';
+import { fillColorExpression, fillOpacityExpression, idFilter, selectedOutlineFilter } from '../lib/mapStyle';
 import { MapView } from './MapView';
 
 type Handler = (event?: unknown) => void;
@@ -129,12 +129,13 @@ describe('MapView', () => {
     expect(layerCall(map, 'buildings-fill')).toBeDefined();
   });
 
-  it('adds the layers bottom to top: coverage outline, fill, casing, lavender outline', () => {
+  it('adds the layers bottom to top: coverage outline, fill, hover line, casing, lavender outline', () => {
     const { map } = renderMap();
     map.emit('load');
     expect(map.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)).toEqual([
       'coverage-outline',
       'buildings-fill',
+      'buildings-hover',
       'buildings-outline-casing',
       'buildings-outline',
     ]);
@@ -246,6 +247,75 @@ describe('MapView', () => {
     const options = map.queryRenderedFeatures.mock.calls[0]?.[1] as { layers: string[] };
     expect(options.layers).toEqual(['buildings-fill']);
     expect(options.layers).not.toContain('coverage-outline');
+  });
+
+  describe('hover', () => {
+    const hoverCalls = (map: ReturnType<typeof lastMap>) =>
+      map.setFilter.mock.calls.filter(([layer]) => layer === 'buildings-hover');
+    const hover = (map: ReturnType<typeof lastMap>, id: string | null) =>
+      map.emit('mousemove', 'buildings-fill', { features: id === null ? [] : [{ properties: { id } }] });
+
+    it('starts with the hover line matching nothing', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      expect(layerCall(map, 'buildings-hover')).toMatchObject({ filter: idFilter(null) });
+    });
+
+    it('outlines the building under the mouse', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      hover(map, 'b1');
+      expect(map.setFilter).toHaveBeenCalledWith('buildings-hover', idFilter('b1'));
+    });
+
+    it('does not touch the map again while the mouse stays over the same building', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      hover(map, 'b1');
+      hover(map, 'b1');
+      hover(map, 'b1');
+      expect(hoverCalls(map)).toHaveLength(1);
+    });
+
+    it('moves the line when the mouse moves to another building', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      hover(map, 'b1');
+      hover(map, 'b2');
+      expect(hoverCalls(map).map(([, filter]) => filter)).toEqual([idFilter('b1'), idFilter('b2')]);
+    });
+
+    it('clears the line when the mouse leaves the buildings', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      hover(map, 'b1');
+      map.emit('mouseleave', 'buildings-fill');
+      expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter(null));
+    });
+
+    it('clears the line when a move reports no building', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      hover(map, 'b1');
+      hover(map, null);
+      expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter(null));
+    });
+
+    it('leaves the hover line alone before the style has loaded', () => {
+      const { map } = renderMap();
+      hover(map, 'b1');
+      map.emit('mouseleave', 'buildings-fill');
+      expect(map.setFilter).not.toHaveBeenCalled();
+    });
+
+    it('keeps the pointer cursor behavior', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      map.emit('mouseenter', 'buildings-fill');
+      expect(map.canvas.style.cursor).toBe('pointer');
+      map.emit('mouseleave', 'buildings-fill');
+      expect(map.canvas.style.cursor).toBe('');
+    });
   });
 
   describe('camera', () => {

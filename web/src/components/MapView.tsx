@@ -4,10 +4,11 @@ import type { BuildingCollection } from '../data/types';
 import { pickBuildingId } from '../lib/buildingId';
 import { selectionCamera } from '../lib/camera';
 import { boundsRectangle, collectionBounds, featureCentroid } from '../lib/geometry';
-import { coverageLayer, fillLayer, outlineCasingLayer, outlineLayer } from '../lib/mapLayers';
+import { coverageLayer, fillLayer, hoverLayer, outlineCasingLayer, outlineLayer } from '../lib/mapLayers';
 import {
   COVERAGE_SOURCE_ID,
   FILL_LAYER_ID,
+  HOVER_LAYER_ID,
   INITIAL_CENTER,
   INITIAL_ZOOM,
   MAX_BOUNDS,
@@ -18,6 +19,7 @@ import {
   STYLE_URL,
   fillColorExpression,
   fillOpacityExpression,
+  idFilter,
   selectedOutlineFilter,
 } from '../lib/mapStyle';
 
@@ -68,6 +70,8 @@ export function MapView({ buildings, year, selectedId, onSelect }: Props) {
       }
       map.addSource(SOURCE_ID, { type: 'geojson', data: buildings, promoteId: 'id' });
       map.addLayer(fillLayer(currentYear));
+      // Under the selection casing, so a selected building keeps its outline on top.
+      map.addLayer(hoverLayer(null));
       map.addLayer(outlineCasingLayer(currentId));
       map.addLayer(outlineLayer(currentId));
       readyMap.current = map;
@@ -86,11 +90,23 @@ export function MapView({ buildings, year, selectedId, onSelect }: Props) {
         map.easeTo(selectionCamera({ center, zoom, width: window.innerWidth, height: window.innerHeight }));
       }
     });
+    // The hover line follows the mouse only; touch screens never fire these. Moves fire constantly,
+    // so the map is touched only when the hovered building changes.
+    let hoveredId: string | null = null;
+    const setHovered = (id: string | null) => {
+      if (id === hoveredId || !readyMap.current) return;
+      hoveredId = id;
+      map.setFilter(HOVER_LAYER_ID, idFilter(id));
+    };
+    map.on('mousemove', FILL_LAYER_ID, (event) => {
+      setHovered(pickBuildingId(event.features ?? []));
+    });
     map.on('mouseenter', FILL_LAYER_ID, () => {
       map.getCanvas().style.cursor = 'pointer';
     });
     map.on('mouseleave', FILL_LAYER_ID, () => {
       map.getCanvas().style.cursor = '';
+      setHovered(null);
     });
 
     return () => {
