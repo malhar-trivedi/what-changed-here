@@ -56,3 +56,36 @@ describe('dark panels', () => {
     expect(css).toMatch(/\.badge-closed\s*\{[^}]*#b83a1f/i);
   });
 });
+
+describe('page shell', () => {
+  const html = readFileSync(join(import.meta.dirname, '..', 'index.html'), 'utf8');
+
+  it('does not ask for edge-to-edge rendering, because nothing pads the safe areas yet', () => {
+    const viewport = /<meta name="viewport"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(viewport).toContain('width=device-width');
+    expect(viewport).not.toContain('viewport-fit=cover');
+  });
+
+  it('colors the browser chrome like the panels', () => {
+    expect(html).toMatch(/<meta name="theme-color" content="#1F3A42"/);
+  });
+});
+
+describe('first-load hint on phones', () => {
+  // On phones the hint rides above the bottom panel. Its offset must clear the whole panel: the gutter
+  // under it plus its height. A fallback value on --bar-h would hide a missing definition.
+  const bottoms = [...css.matchAll(/\.map-hint\s*\{[^}]*?bottom:\s*([^;]+);/g)].map((match) => match[1] ?? '');
+
+  it('has a bottom offset', () => {
+    expect(bottoms).toHaveLength(1);
+  });
+
+  it('clears the gutter and the bottom panel height, with room to spare', () => {
+    const [bottom = ''] = bottoms;
+    expect(bottom).toContain('var(--gutter)');
+    expect(bottom).toContain('var(--bar-h)');
+    expect(bottom).not.toContain('var(--bar-h,');
+    const spare = /\+\s*(\d+)px/.exec(bottom)?.[1];
+    expect(Number(spare)).toBeGreaterThanOrEqual(24);
+  });
+});

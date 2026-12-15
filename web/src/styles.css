@@ -99,7 +99,7 @@ body,
   .map-hint {
     top: auto;
     right: 12px;
-    bottom: calc(var(--bar-h, 150px) + 12px);
+    bottom: calc(var(--gutter) + var(--bar-h) + 32px);
     left: 12px;
     max-width: none;
     text-align: center;
