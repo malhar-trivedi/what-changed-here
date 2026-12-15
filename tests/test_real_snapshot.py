@@ -1,5 +1,6 @@
 """Integration test: the whole pipeline on the real Mission snapshot in data/."""
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from helpers import AS_OF, OVERTURE_RELEASE, read_bundle
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 SNAPSHOT_FILES = ["registry.csv", "mission_buildings.parquet", "mission_places.parquet"]
 MISSING = [name for name in SNAPSHOT_FILES if not (DATA_DIR / name).exists()]
+ADDRESSES = DATA_DIR / "mission_addresses.parquet"
 
 pytestmark = pytest.mark.skipif(
     bool(MISSING), reason=f"real snapshot not available: {MISSING} missing from {DATA_DIR}"
@@ -21,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 def real(tmp_path_factory):
     work = tmp_path_factory.mktemp("real")
     join.run(DATA_DIR, work / "work.duckdb", AS_OF)
-    bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE)
+    bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE, ADDRESSES)
     return read_bundle(work / "bundle")
 
 
@@ -215,3 +217,38 @@ def test_bridge_address_agrees_is_filled_exactly_for_the_linked_rows(real):
             assert row["address_agrees"] == "" and row["score"] == "", row
     assert any(r["address_agrees"] == "no" for r in real["bridge"])
     assert any(r["address_agrees"] == "yes" for r in real["bridge"])
+
+
+# ---- address check ----------------------------------------------------------------------------
+
+needs_addresses = pytest.mark.skipif(
+    not ADDRESSES.exists(), reason=f"Overture addresses file not available: {ADDRESSES} missing")
+
+
+@needs_addresses
+def test_every_bridge_row_has_one_of_the_four_address_checks(real):
+    assert len(real["bridge"]) == real["meta"]["tenant_count"]
+    assert {r["address_check"] for r in real["bridge"]} <= {
+        "confirmed", "adjacent", "far", "no_address_point"}
+    assert all(r["address_check"] for r in real["bridge"])
+
+
+@needs_addresses
+def test_address_check_shares_of_the_snapshot(real):
+    counts = Counter(r["address_check"] for r in real["bridge"])
+    share = {check: counts[check] / len(real["bridge"]) for check in counts}
+    # measured: 81.4% confirmed, 11.9% adjacent, 0.5% far, 6.2% no address point
+    assert 0.78 <= share["confirmed"] <= 0.85, share
+    assert 0.09 <= share["adjacent"] <= 0.15, share
+    assert 0 < share["far"] <= 0.015, share
+    assert 0.04 <= share["no_address_point"] <= 0.09, share
+
+
+@needs_addresses
+def test_rows_inside_their_building_are_confirmed_more_often_than_nearest_matches(real):
+    def confirmed_share(method):
+        rows = [r for r in real["bridge"] if r["match_method"] == method]
+        return sum(r["address_check"] == "confirmed" for r in rows) / len(rows)
+    inside, nearest = confirmed_share("building_inside"), confirmed_share("building_nearest_15m")
+    # measured: 91.3% and 30.9%
+    assert inside > 0.85 and 0.2 < nearest < 0.4, (inside, nearest)

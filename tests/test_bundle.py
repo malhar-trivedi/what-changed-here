@@ -8,17 +8,20 @@ from pathlib import Path
 
 import pytest
 
+import bundle
 from helpers import (
-    AS_OF, OVERTURE_RELEASE, cell, center, codes, place_row, props_by_id, read_bundle,
-    registry_row, run_pipeline, square_wkt, write_dataset,
+    AS_OF, OVERTURE_RELEASE, SIZE, cell, center, codes, place_row, props_by_id, read_bundle,
+    registry_row, run_join, run_pipeline, square_wkt, write_dataset,
 )
+from test_address_check import write_addresses
 
 REPO = Path(__file__).resolve().parent.parent
 BUNDLE_FILES = ["meta.json", "buildings.geojson", "timelines.json", "bridge.csv"]
 TENANT_KEYS = ["name", "address", "start", "end", "status", "category", "type", "place",
                "storefront", "place_status"]
 BRIDGE_HEADER = ("uniqueid,building_gers_id,place_gers_id,match_method,score,distance_m,"
-                 "address_agrees")
+                 "address_agrees,address_check")
+ADDRESS_CHECKS = {"confirmed", "adjacent", "far", "no_address_point"}
 LANDLORD = "531120"        # a NAICS code that makes a row a non-storefront
 
 AT_A = center(0, 0)
@@ -407,7 +410,7 @@ def test_bridge_csv_rows_header_and_formatting(tmp_path):
     assert inside == {
         "uniqueid": "z_inside", "building_gers_id": "b1", "place_gers_id": "p1",
         "match_method": "building_inside", "score": "1.0000", "distance_m": "0.0",
-        "address_agrees": "no",
+        "address_agrees": "no", "address_check": "",       # no addresses file in this run
     }
     assert near["address_agrees"] == ""
 
@@ -442,6 +445,105 @@ def test_address_agrees_is_yes_no_or_empty(tmp_path):
     }
     assert rows["e_dropped"]["score"] == ""
     assert rows["c_no_address"]["score"] == "0.9600"
+
+
+# ---- bridge.csv: address_check ----------------------------------------------------------------
+
+B1_EAST_EDGE = cell(0, 0)[0] + SIZE
+ADDRESS_POINTS = [
+    ("100", "VALENCIA ST", AT_A),                                     # inside b1
+    ("102", "Valencia Street", (B1_EAST_EDGE + 0.0002, AT_A[1])),     # about 18 m east of b1
+    ("104", "VALENCIA ST", AT_B),                                     # inside b2, about 80 m away
+]
+ADDRESS_ROWS = [
+    row("r1_confirmed", address="100 Valencia St #4 San Francisco CA"),
+    row("r2_adjacent", address="102 Valencia St"),
+    row("r3_far", address="104 Valencia St"),
+    row("r4_no_point", address="106 Valencia St"),
+    row("r5_no_number", address="Valencia St"),
+    registry_row("r6_in_b2", AT_B, address="104 Valencia St"),
+]
+
+
+def bundle_each_over_one_join(tmp_path, registry, addresses_by_name):
+    """Join once, then write one bundle per (directory name -> addresses argument)."""
+    db = run_join(tmp_path, registry, BUILDINGS)
+    for name, addresses in addresses_by_name.items():
+        bundle.build(db, tmp_path / name, AS_OF, OVERTURE_RELEASE, addresses=addresses)
+    return {name: tmp_path / name for name in addresses_by_name}
+
+
+def test_address_check_is_the_last_bridge_column_with_one_of_the_four_values(tmp_path):
+    parquet = tmp_path / "addresses.parquet"
+    write_addresses(parquet, ADDRESS_POINTS)
+    [out_dir] = bundle_each_over_one_join(tmp_path, ADDRESS_ROWS, {"with": parquet}).values()
+    assert (out_dir / "bridge.csv").read_text(encoding="utf-8").splitlines()[0] == BRIDGE_HEADER
+    rows = read_bundle(out_dir)["bridge"]
+    assert list(rows[0])[-1] == "address_check"
+    assert {r["uniqueid"]: r["address_check"] for r in rows} == {
+        "r1_confirmed": "confirmed", "r2_adjacent": "adjacent", "r3_far": "far",
+        "r4_no_point": "no_address_point", "r5_no_number": "no_address_point",
+        "r6_in_b2": "confirmed",
+    }
+    assert all(r["address_check"] in ADDRESS_CHECKS for r in rows)
+
+
+def test_address_check_is_empty_when_the_addresses_file_is_missing(tmp_path):
+    out_dirs = bundle_each_over_one_join(
+        tmp_path, ADDRESS_ROWS, {"missing": tmp_path / "no_such_file.parquet", "none": None})
+    for out_dir in out_dirs.values():
+        rows = read_bundle(out_dir)["bridge"]
+        assert len(rows) == len(ADDRESS_ROWS)
+        assert {r["address_check"] for r in rows} == {""}
+        assert (out_dir / "bridge.csv").read_text(encoding="utf-8").splitlines()[0] == BRIDGE_HEADER
+    assert read_files(out_dirs["missing"]) == read_files(out_dirs["none"])
+
+
+def without_last_column(csv_bytes):
+    return [line.rsplit(b",", 1)[0] for line in csv_bytes.splitlines()]
+
+
+def test_the_check_changes_only_the_address_check_column_of_the_bundle(tmp_path):
+    parquet = tmp_path / "addresses.parquet"
+    write_addresses(parquet, ADDRESS_POINTS)
+    out_dirs = bundle_each_over_one_join(tmp_path, ADDRESS_ROWS, {"off": None, "on": parquet})
+    off, on = read_files(out_dirs["off"]), read_files(out_dirs["on"])
+    for name in ("meta.json", "buildings.geojson", "timelines.json"):
+        assert on[name] == off[name], name
+    assert on["bridge.csv"] != off["bridge.csv"]
+    assert without_last_column(on["bridge.csv"]) == without_last_column(off["bridge.csv"])
+
+
+def test_the_bundle_with_the_address_check_is_identical_when_run_twice(tmp_path):
+    parquet = tmp_path / "addresses.parquet"
+    write_addresses(parquet, ADDRESS_POINTS)
+    out_dirs = bundle_each_over_one_join(tmp_path, ADDRESS_ROWS, {"one": parquet, "two": parquet})
+    assert read_files(out_dirs["one"]) == read_files(out_dirs["two"])
+
+
+def test_bundle_command_takes_the_addresses_file_and_tolerates_a_missing_one(tmp_path):
+    data_dir = tmp_path / "data"
+    write_dataset(data_dir, ADDRESS_ROWS, BUILDINGS)
+    parquet = tmp_path / "addresses.parquet"
+    write_addresses(parquet, ADDRESS_POINTS)
+    db = tmp_path / "work.duckdb"
+    subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "join.py"), "--data-dir", str(data_dir),
+         "--db", str(db), "--as-of", "2026-12-14"],
+        check=True, capture_output=True, text=True)
+    checks = {}
+    for name, addresses in (("with", parquet), ("without", tmp_path / "no_such_file.parquet")):
+        run = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "bundle.py"), "--db", str(db),
+             "--out", str(tmp_path / name), "--as-of", "2026-12-14",
+             "--overture-release", OVERTURE_RELEASE, "--addresses", str(addresses)],
+            check=True, capture_output=True, text=True)
+        checks[name] = ({r["address_check"] for r in read_bundle(tmp_path / name)["bridge"]},
+                        run.stderr)
+    assert checks["with"][0] == {"confirmed", "adjacent", "far", "no_address_point"}
+    assert checks["with"][1] == ""
+    assert checks["without"][0] == {""}
+    assert "address_check" in checks["without"][1]         # says why the column is empty
 
 
 # ---- determinism ----------------------------------------------------------------------------
