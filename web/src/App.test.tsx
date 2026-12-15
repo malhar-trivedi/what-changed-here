@@ -244,6 +244,18 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'Changes in 2017' })).toBeInTheDocument();
   });
 
+  it('folds an open phone legend away when a building is picked', async () => {
+    vi.stubGlobal('innerWidth', 390);
+    stubData();
+    render(<App />);
+    const legendButton = await screen.findByRole('button', { name: 'Legend' });
+    fireEvent.click(legendButton);
+    expect(screen.getByRole('heading', { name: 'Changes in 2020' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('pick b1'));
+    expect(screen.queryByRole('heading', { name: 'Changes in 2020' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Legend' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('shows the tenant type with the years in the panel', async () => {
     stubData();
     render(<App />);

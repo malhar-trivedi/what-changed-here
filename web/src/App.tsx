@@ -72,7 +72,7 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
           Click a building to see who was registered there.
         </p>
       )}
-      <Legend year={year} area={meta.area} />
+      <Legend year={year} area={meta.area} selectedId={selectedId} />
       <div className="bottom-stack">
         {selectedId !== null && (
           <BuildingPanel

@@ -16,6 +16,10 @@
   --shadow: 0 4px 18px rgba(12, 28, 33, 0.35);
   --font-ui: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Instrument Serif', Georgia, serif;
+  /* Layout. --bar-h is the height of .bottom-bar (the slider panel); whatever rides above it is placed
+     from it. A first estimate: measure the real height in a browser and tune it here. */
+  --gutter: 16px;
+  --bar-h: 120px;
   font-family: var(--font-ui);
   color: var(--ink);
 }
@@ -103,19 +107,20 @@ body,
 
 /*
  * Legend. Wide screens: a card at the bottom left. It sits beside the slider panel once the window
- * is wide enough to leave room (the slider is 560 px wide and centered), and above it otherwise.
+ * is wide enough to leave room (the slider is 560 px wide and centered, so 1072 px leaves
+ * (1072 - 560) / 2 = 256 px per side: a gutter, the 224 px card and a gutter), and above it otherwise.
  * Phones: a "Legend" button under the title that opens the card; it stays under the bottom sheet.
  */
 .legend {
   position: fixed;
   z-index: 1;
-  left: 16px;
-  bottom: 128px;
+  left: var(--gutter);
+  bottom: calc(var(--gutter) + var(--bar-h) + 8px);
 }
 
 @media (min-width: 1072px) {
   .legend {
-    bottom: 16px;
+    bottom: var(--gutter);
   }
 }
 
@@ -167,19 +172,24 @@ body,
   list-style: none;
 }
 
-.legend-row {
+/* Each row is a pill: a colored dot, then its label. The dot's color and opacity are inline styles. */
+.legend-chip {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: fit-content;
+  padding: 3px 10px 3px 8px;
   font-size: 13px;
   line-height: 1.25;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
 }
 
 .legend-swatch {
   flex: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
 }
 
 .legend-note {
@@ -193,12 +203,12 @@ body,
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 16px;
+  bottom: var(--gutter);
   z-index: 2;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: min(560px, calc(100vw - 32px));
+  width: min(560px, calc(100vw - 2 * var(--gutter)));
   margin: 0 auto;
 }
 
@@ -419,8 +429,8 @@ body,
   .building-panel {
     position: fixed;
     top: 56px;
-    right: 16px;
-    bottom: 128px;
+    right: var(--gutter);
+    bottom: calc(var(--gutter) + var(--bar-h) + 8px);
     width: 360px;
     max-height: none;
   }
@@ -466,12 +476,32 @@ body,
   background: var(--line);
 }
 
-/* Everything under the header scrolls together: the active list, the toggle and the other records. */
+/*
+ * Everything under the header scrolls together: the active list, the toggle and the other records.
+ * The scrollbar is thin and muted so it does not read as a bright strip on the dark panel.
+ */
 .building-panel-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
+}
+
+/* Engines that lack the standard scrollbar properties (Chrome ignores this once they are set). */
+.building-panel-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.building-panel-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.building-panel-body::-webkit-scrollbar-thumb {
+  background: var(--muted);
+  border-radius: var(--radius-pill);
+  opacity: 0.5;
 }
 
 .tenant-list {
@@ -485,6 +515,13 @@ body,
   gap: 2px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--line);
+}
+
+/* A hint of a highlight under a pointer; touch screens have no hover, so no sticky highlight after a tap. */
+@media (hover: hover) {
+  .tenant-row:hover {
+    background: rgba(242, 245, 245, 0.04);
+  }
 }
 
 /* The name with its New and Closed badges after it, on one line (wrapping if the name is long). */
@@ -681,12 +718,6 @@ body,
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .screen-pulse {
-    animation: none;
-  }
-}
-
 .reload-button {
   justify-self: center;
   min-height: 44px;
@@ -704,4 +735,15 @@ body,
 
 .reload-button:hover {
   background: rgba(201, 168, 255, 0.16);
+}
+
+/* Last, so it is easy to find: no motion for anyone who asked for less (the one place !important is justified). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
 }

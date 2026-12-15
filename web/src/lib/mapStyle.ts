@@ -38,7 +38,8 @@ export const HOVER_COLOR = '#1F3A42';
 export const COVERAGE_COLOR = '#6E8388';
 
 const CHANGED_OPACITY = 0.85;
-const UNCHANGED_OPACITY = 0.35;
+/** Also the opacity of the legend's "No change" swatch, so the legend looks like the map. */
+export const UNCHANGED_OPACITY = 0.35;
 
 /** Fill color from the year code: 1 teal, 2 coral, 3 amber, anything else slate. */
 export function fillColorExpression(year: number): ExpressionSpecification {

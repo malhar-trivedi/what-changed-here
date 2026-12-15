@@ -8,6 +8,7 @@ import {
   MIN_ZOOM,
   OUTLINE_CASING_LAYER_ID,
   OUTLINE_LAYER_ID,
+  UNCHANGED_OPACITY,
   fillColorExpression,
   fillOpacityExpression,
   selectedOutlineFilter,
@@ -99,6 +100,11 @@ describe('fillColorExpression', () => {
 describe('fillOpacityExpression', () => {
   it('makes changed buildings clearly more opaque than unchanged ones', () => {
     expect(fillOpacityExpression(2021)).toEqual(['match', ['get', 'y2021'], [1, 2, 3], 0.85, 0.35]);
+  });
+
+  it('falls back to the exported UNCHANGED_OPACITY, the value the legend swatch uses', () => {
+    const expression = fillOpacityExpression(2021);
+    expect(expression[expression.length - 1]).toBe(UNCHANGED_OPACITY);
   });
 });
 
