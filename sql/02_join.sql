@@ -1,0 +1,51 @@
+-- Building and place matching (feasibility.sql Steps 3 to 5), same thresholds.
+-- Parameters: $buildings_parquet, $places_parquet. Needs the registry table from 01_registry.sql.
+-- Distances in the matching are in degrees, as in the feasibility run; dist_m is the same
+-- distance in meters (UTM zone 10N), kept for bridge.csv.
+CREATE OR REPLACE TABLE buildings AS
+SELECT id, geometry AS geom FROM read_parquet($buildings_parquet);
+
+CREATE OR REPLACE TABLE places AS
+SELECT id, names.primary AS name, confidence, operating_status, basic_category,
+       addresses[1].freeform AS address, geometry AS geom
+FROM read_parquet($places_parquet);
+
+CREATE OR REPLACE TABLE mission AS
+SELECT * FROM registry
+WHERE ST_Within(geom, ST_MakeEnvelope(-122.428, 37.747, -122.403, 37.770));
+
+-- Nearest building within 0.00015 degrees (about 15 m). Ties are broken by building id.
+CREATE OR REPLACE TABLE reg_building AS
+WITH nearest AS (
+  SELECT uniqueid, building_gers_id, dist FROM (
+    SELECT m.uniqueid, b.id AS building_gers_id, ST_Distance(b.geom, m.geom) AS dist,
+           row_number() OVER (
+             PARTITION BY m.uniqueid ORDER BY ST_Distance(b.geom, m.geom), b.id
+           ) AS rn
+    FROM mission m JOIN buildings b ON ST_DWithin(b.geom, m.geom, 0.00015)
+  ) WHERE rn = 1
+)
+SELECT n.uniqueid, n.building_gers_id, n.dist,
+       CASE WHEN n.dist = 0 THEN 0.0
+            ELSE ST_Distance(ST_Transform(b.geom, 'EPSG:4326', 'EPSG:32610', true),
+                             ST_Transform(m.geom, 'EPSG:4326', 'EPSG:32610', true))
+       END AS dist_m,
+       CASE WHEN n.dist = 0 THEN 'building_inside' ELSE 'building_nearest_15m' END AS match_method
+FROM nearest n
+JOIN buildings b ON b.id = n.building_gers_id
+JOIN mission m USING (uniqueid);
+
+-- Place link for open rows only: places within 0.0008 degrees, Jaro-Winkler above 0.85, best
+-- score wins, ties are broken by place id.
+CREATE OR REPLACE TABLE reg_place AS
+SELECT uniqueid, place_gers_id, dba_name, place_name, score FROM (
+  SELECT *, row_number() OVER (
+           PARTITION BY uniqueid ORDER BY score DESC NULLS LAST, place_gers_id
+         ) AS rn
+  FROM (
+    SELECT m.uniqueid, m.dba_name, p.id AS place_gers_id, p.name AS place_name,
+           jaro_winkler_similarity(lower(m.dba_name), lower(p.name)) AS score
+    FROM mission m JOIN places p ON ST_DWithin(m.geom, p.geom, 0.0008)
+    WHERE m.end_date IS NULL AND NOT m.admin_closed
+  )
+) WHERE rn = 1 AND score > 0.85;
