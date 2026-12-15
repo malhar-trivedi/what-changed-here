@@ -35,17 +35,29 @@ FROM nearest n
 JOIN buildings b ON b.id = n.building_gers_id
 JOIN mission m USING (uniqueid);
 
--- Place link for open rows only: places within 0.0008 degrees, Jaro-Winkler above 0.85, best
--- score wins, ties are broken by place id.
+-- Place link for open rows only: places within 0.0008 degrees, best Jaro-Winkler score wins, ties
+-- are broken by place id. Place link checks (docs/bundle-contract.md): a candidate counts only
+-- when its score is at least 0.95, or at least 0.85 and the registry address and the place's
+-- first address agree (addresses_agree, registered by scripts/join.py). A row left with no
+-- passing candidate has no row here, as if it had never matched a place. address_agrees is kept
+-- for every linked row, for bridge.csv.
 CREATE OR REPLACE TABLE reg_place AS
-SELECT uniqueid, place_gers_id, dba_name, place_name, score FROM (
+WITH candidates AS (
+  SELECT m.uniqueid, m.dba_name, p.id AS place_gers_id, p.name AS place_name,
+         jaro_winkler_similarity(lower(m.dba_name), lower(p.name)) AS score,
+         m.address AS registry_address, p.address AS place_address
+  FROM mission m JOIN places p ON ST_DWithin(m.geom, p.geom, 0.0008)
+  WHERE m.end_date IS NULL AND NOT m.admin_closed
+),
+checked AS (
+  SELECT *, addresses_agree(registry_address, place_address) AS address_agrees
+  FROM candidates
+  WHERE score >= 0.85
+)
+SELECT uniqueid, place_gers_id, dba_name, place_name, score, address_agrees FROM (
   SELECT *, row_number() OVER (
            PARTITION BY uniqueid ORDER BY score DESC NULLS LAST, place_gers_id
          ) AS rn
-  FROM (
-    SELECT m.uniqueid, m.dba_name, p.id AS place_gers_id, p.name AS place_name,
-           jaro_winkler_similarity(lower(m.dba_name), lower(p.name)) AS score
-    FROM mission m JOIN places p ON ST_DWithin(m.geom, p.geom, 0.0008)
-    WHERE m.end_date IS NULL AND NOT m.admin_closed
-  )
-) WHERE rn = 1 AND score > 0.85;
+  FROM checked
+  WHERE score >= 0.95 OR address_agrees
+) WHERE rn = 1;
