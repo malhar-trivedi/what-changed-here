@@ -1,4 +1,11 @@
 import {
+  Color,
+  createPropertyExpression,
+  latest,
+  type StylePropertySpecification,
+} from '@maplibre/maplibre-gl-style-spec';
+import type { ExpressionSpecification } from 'maplibre-gl';
+import {
   CASING_COLOR,
   CHANGE_COLORS,
   COVERAGE_COLOR,
@@ -136,6 +143,52 @@ describe('the storefront-only expressions', () => {
   it('read y<year> alone when every registration is shown', () => {
     expect(fillColorExpression(2020, false)).toEqual(fillColorExpression(2020));
     expect(fillOpacityExpression(2020, false)).toEqual(fillOpacityExpression(2020));
+  });
+});
+
+// The expressions above are only compared as data. These run them through MapLibre's own expression evaluator, so the
+// two things the storefront fallback relies on are checked as MapLibre does them: a stored 0 does not fall back to the
+// y code, and a missing code does.
+describe('the storefront-only expressions as MapLibre evaluates them', () => {
+  type Properties = Record<string, number>;
+
+  function evaluator(expression: ExpressionSpecification, property: 'fill-color' | 'fill-opacity') {
+    const parsed = createPropertyExpression(expression, 'paint', latest.paint_fill[property] as StylePropertySpecification);
+    if (parsed.result !== 'success') throw new Error(parsed.value.map((error) => error.message).join('; '));
+    const feature = (properties: Properties) => ({ type: 'Polygon', properties }) as never;
+    return (properties: Properties) => parsed.value.evaluate({ zoom: 14 }, feature(properties));
+  }
+
+  const evaluateColor = evaluator(fillColorExpression(2020, true), 'fill-color');
+  const evaluateOpacity = evaluator(fillOpacityExpression(2020, true), 'fill-opacity');
+  /** The color as MapLibre evaluates it, written as the CSS string of a palette hex color. */
+  const colorOf = (properties: Properties) => String(evaluateColor(properties));
+  const css = (hex: string) => String(Color.parse(hex));
+
+  it('colors a stored storefront code of 0 slate, and does not fall back to the y code', () => {
+    expect(colorOf({ s2020: 0, y2020: 1 })).toBe(css(CHANGE_COLORS.none));
+  });
+
+  it('falls back to the y code when the building has no storefront code', () => {
+    expect(colorOf({ y2020: 1 })).toBe(css(CHANGE_COLORS.arrivals));
+    expect(colorOf({ y2020: 2 })).toBe(css(CHANGE_COLORS.departures));
+    expect(colorOf({ y2020: 3 })).toBe(css(CHANGE_COLORS.both));
+  });
+
+  it('uses the storefront code when both are there', () => {
+    expect(colorOf({ s2020: 1, y2020: 3 })).toBe(css(CHANGE_COLORS.arrivals));
+    expect(colorOf({ s2020: 2, y2020: 0 })).toBe(css(CHANGE_COLORS.departures));
+  });
+
+  it('colors a building with neither code slate', () => {
+    expect(colorOf({})).toBe(css(CHANGE_COLORS.none));
+  });
+
+  it('sets the opacity by the same four cases', () => {
+    expect(evaluateOpacity({ s2020: 0, y2020: 1 })).toBe(UNCHANGED_OPACITY);
+    expect(evaluateOpacity({ y2020: 1 })).toBe(0.85);
+    expect(evaluateOpacity({ s2020: 1, y2020: 3 })).toBe(0.85);
+    expect(evaluateOpacity({})).toBe(UNCHANGED_OPACITY);
   });
 });
 

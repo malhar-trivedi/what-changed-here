@@ -19,13 +19,19 @@ export function tenantDetailLine(tenant: Tenant): string {
   return tenant.type === null ? years : `${tenant.type} · ${years}`;
 }
 
-/** The first tenant address that is not blank, or null when there is none. */
+/** `#` or one of these as a whole word: the address names a unit inside the building, not the building. */
+const UNIT_MARKER = /#|\b(?:apt|unit|ste|suite|fl|floor|rm|room)\b/i;
+
+/**
+ * The one address that heads a building: among the tenants' non-blank addresses, the shortest one without a unit
+ * marker, or the shortest of all when every address has one. Of equal length the first wins. Null when no tenant
+ * has an address. Pass every tenant of the building, so the heading does not change with the storefront filter.
+ */
 export function buildingAddress(tenants: readonly Tenant[]): string | null {
-  for (const { address } of tenants) {
-    const trimmed = address.trim();
-    if (trimmed !== '') return trimmed;
-  }
-  return null;
+  const addresses = tenants.map(({ address }) => address.trim()).filter((address) => address !== '');
+  const shortest = (list: readonly string[]): string | null =>
+    list.reduce<string | null>((best, address) => (best === null || address.length < best.length ? address : best), null);
+  return shortest(addresses.filter((address) => !UNIT_MARKER.test(address))) ?? shortest(addresses);
 }
 
 /** How a tenant relates to one selected year. */
