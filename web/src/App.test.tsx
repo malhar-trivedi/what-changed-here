@@ -228,6 +228,25 @@ describe('App', () => {
     expect(panel).not.toHaveTextContent('· 2014 to 2019');
   });
 
+  it('marks a business registered before the first year as here since, in the panel', async () => {
+    stubData();
+    render(<App />);
+    fireEvent.click(await screen.findByText('pick b1'));
+    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    expect(within(panel).getByTestId('badge-here-since')).toHaveTextContent('Here since 1998');
+    expect(within(panel).getAllByTestId('years-track').length).toBeGreaterThan(0);
+  });
+
+  it('closes the panel on Escape', async () => {
+    stubData();
+    render(<App />);
+    fireEvent.click(await screen.findByText('pick b1'));
+    expect(screen.getByRole('complementary', { name: 'Building details' })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+    expect(screen.getByTestId('map')).toHaveAttribute('data-selected', '');
+  });
+
   it('opens the panel for a selected building and closes it again', async () => {
     stubData();
     render(<App />);

@@ -64,6 +64,8 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
             key={selectedId}
             tenants={timelines[selectedId] ?? NO_TENANTS}
             year={year}
+            firstYear={meta.first_year}
+            lastYear={meta.last_year}
             onClose={() => setSelectedId(null)}
           />
         )}
