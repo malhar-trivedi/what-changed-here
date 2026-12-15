@@ -1,5 +1,6 @@
 import { render } from '@testing-library/react';
 import type { BuildingCollection } from '../data/types';
+import { boundsRectangle } from '../lib/geometry';
 import { fillColorExpression, fillOpacityExpression, selectedOutlineFilter } from '../lib/mapStyle';
 import { MapView } from './MapView';
 
@@ -24,8 +25,11 @@ const mocks = vi.hoisted(() => {
     addLayer = vi.fn();
     setPaintProperty = vi.fn();
     setFilter = vi.fn();
+    easeTo = vi.fn();
+    zoom = 14.5;
+    getZoom = () => this.zoom;
     getCanvas = () => this.canvas;
-    queryRenderedFeatures = vi.fn(() => this.queryResult);
+    queryRenderedFeatures = vi.fn((_point?: unknown, _options?: unknown) => this.queryResult);
     remove = vi.fn();
     emit(type: string, layer: string | null = null, event: unknown = {}) {
       for (const h of this.handlers) if (h.type === type && h.layer === layer) h.handler(event);
@@ -66,6 +70,10 @@ beforeEach(() => {
   mocks.MockMap.instances.length = 0;
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('MapView', () => {
   it('creates a map on the Mission with the OpenFreeMap positron style', () => {
     const { map } = renderMap();
@@ -78,6 +86,14 @@ describe('MapView', () => {
     expect(map.options.container).toBeInstanceOf(HTMLElement);
   });
 
+  it('keeps the map inside San Francisco', () => {
+    const { map } = renderMap();
+    expect(map.options).toMatchObject({
+      maxBounds: [[-122.56, 37.68], [-122.32, 37.86]],
+      minZoom: 11,
+    });
+  });
+
   it('adds nothing until the style has loaded', () => {
     const { map } = renderMap();
     expect(map.addSource).not.toHaveBeenCalled();
@@ -87,11 +103,51 @@ describe('MapView', () => {
   it('adds the buildings as a GeoJSON source that promotes the id property', () => {
     const { map } = renderMap();
     map.emit('load');
-    expect(map.addSource).toHaveBeenCalledTimes(1);
     expect(map.addSource).toHaveBeenCalledWith('buildings', {
       type: 'geojson',
       data: buildings,
       promoteId: 'id',
+    });
+  });
+
+  it('adds the coverage rectangle that bounds all buildings as its own source', () => {
+    const { map } = renderMap();
+    map.emit('load');
+    expect(map.addSource).toHaveBeenCalledTimes(2);
+    expect(map.addSource).toHaveBeenCalledWith('coverage', {
+      type: 'geojson',
+      data: boundsRectangle([-122.41, 37.76, -122.409, 37.761]),
+    });
+  });
+
+  it('draws no coverage outline when there are no buildings', () => {
+    const empty: BuildingCollection = { type: 'FeatureCollection', features: [] };
+    const { map } = renderMap({ buildings: empty });
+    map.emit('load');
+    expect(map.addSource).toHaveBeenCalledTimes(1);
+    expect(layerCall(map, 'coverage-outline')).toBeUndefined();
+    expect(layerCall(map, 'buildings-fill')).toBeDefined();
+  });
+
+  it('adds the layers bottom to top: coverage outline, fill, casing, lavender outline', () => {
+    const { map } = renderMap();
+    map.emit('load');
+    expect(map.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)).toEqual([
+      'coverage-outline',
+      'buildings-fill',
+      'buildings-outline-casing',
+      'buildings-outline',
+    ]);
+  });
+
+  it('adds the coverage outline as a thin dashed slate line', () => {
+    const { map } = renderMap();
+    map.emit('load');
+    expect(layerCall(map, 'coverage-outline')).toEqual({
+      id: 'coverage-outline',
+      type: 'line',
+      source: 'coverage',
+      paint: { 'line-color': '#6E8388', 'line-width': 1, 'line-dasharray': [2, 2] },
     });
   });
 
@@ -109,7 +165,7 @@ describe('MapView', () => {
     });
   });
 
-  it('adds a lavender 2 px outline layer driven by the selected id', () => {
+  it('adds a lavender 2.5 px outline layer driven by the selected id', () => {
     const { map } = renderMap({ selectedId: 'b1' });
     map.emit('load');
     expect(layerCall(map, 'buildings-outline')).toEqual({
@@ -117,7 +173,19 @@ describe('MapView', () => {
       type: 'line',
       source: 'buildings',
       filter: selectedOutlineFilter('b1'),
-      paint: { 'line-color': '#C9A8FF', 'line-width': 2 },
+      paint: { 'line-color': '#C9A8FF', 'line-width': 2.5 },
+    });
+  });
+
+  it('adds a dark 5 px casing under the outline, driven by the same selected id', () => {
+    const { map } = renderMap({ selectedId: 'b1' });
+    map.emit('load');
+    expect(layerCall(map, 'buildings-outline-casing')).toEqual({
+      id: 'buildings-outline-casing',
+      type: 'line',
+      source: 'buildings',
+      filter: selectedOutlineFilter('b1'),
+      paint: { 'line-color': '#1F2A2E', 'line-width': 5 },
     });
   });
 
@@ -128,7 +196,7 @@ describe('MapView', () => {
     expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-color', fillColorExpression(2018));
     expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-opacity', fillOpacityExpression(2018));
     expect(mocks.MockMap.instances).toHaveLength(1);
-    expect(map.addSource).toHaveBeenCalledTimes(1);
+    expect(map.addSource).toHaveBeenCalledTimes(2);
     expect(map.removeSource).not.toHaveBeenCalled();
     expect(map.remove).not.toHaveBeenCalled();
   });
@@ -143,13 +211,15 @@ describe('MapView', () => {
     });
   });
 
-  it('moves the outline when the selection changes', () => {
+  it('moves the outline and its casing when the selection changes', () => {
     const { map, rerender, onSelect } = renderMap();
     map.emit('load');
     rerender(<MapView buildings={buildings} year={2020} selectedId="b1" onSelect={onSelect} />);
-    expect(map.setFilter).toHaveBeenLastCalledWith('buildings-outline', selectedOutlineFilter('b1'));
+    expect(map.setFilter).toHaveBeenCalledWith('buildings-outline', selectedOutlineFilter('b1'));
+    expect(map.setFilter).toHaveBeenCalledWith('buildings-outline-casing', selectedOutlineFilter('b1'));
     rerender(<MapView buildings={buildings} year={2020} selectedId={null} onSelect={onSelect} />);
-    expect(map.setFilter).toHaveBeenLastCalledWith('buildings-outline', selectedOutlineFilter(null));
+    expect(map.setFilter).toHaveBeenCalledWith('buildings-outline', selectedOutlineFilter(null));
+    expect(map.setFilter).toHaveBeenCalledWith('buildings-outline-casing', selectedOutlineFilter(null));
   });
 
   it('selects the building under a click', () => {
@@ -167,6 +237,88 @@ describe('MapView', () => {
     map.queryResult = [];
     map.emit('click', null, { point: { x: 0, y: 0 } });
     expect(onSelect).toHaveBeenCalledWith(null);
+  });
+
+  it('only picks buildings: the coverage outline never takes a click', () => {
+    const { map } = renderMap();
+    map.emit('load');
+    map.emit('click', null, { point: { x: 1, y: 1 } });
+    const options = map.queryRenderedFeatures.mock.calls[0]?.[1] as { layers: string[] };
+    expect(options.layers).toEqual(['buildings-fill']);
+    expect(options.layers).not.toContain('coverage-outline');
+  });
+
+  describe('camera', () => {
+    const clickBuilding = (map: ReturnType<typeof lastMap>, id = 'b1') => {
+      map.queryResult = [{ properties: { id } }];
+      map.emit('click', null, { point: { x: 10, y: 20 } });
+    };
+
+    it('eases to the building, zooming in to 16.5 and leaving room for the right panel', () => {
+      vi.stubGlobal('innerWidth', 1280);
+      vi.stubGlobal('innerHeight', 800);
+      const { map } = renderMap();
+      map.emit('load');
+      clickBuilding(map);
+      expect(map.easeTo).toHaveBeenCalledTimes(1);
+      const options = map.easeTo.mock.calls[0]?.[0] as {
+        center: [number, number];
+        zoom: number;
+        duration: number;
+        padding: unknown;
+      };
+      // Middle of the bounding box of the building's first ring.
+      expect(options.center[0]).toBeCloseTo(-122.4095, 6);
+      expect(options.center[1]).toBeCloseTo(37.7605, 6);
+      expect(options).toMatchObject({ zoom: 16.5, duration: 500, padding: { right: 360 } });
+    });
+
+    it('keeps a closer zoom instead of zooming out', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      map.zoom = 18.25;
+      clickBuilding(map);
+      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ zoom: 18.25 }));
+    });
+
+    it('leaves room for the bottom sheet on a narrow screen', () => {
+      vi.stubGlobal('innerWidth', 390);
+      vi.stubGlobal('innerHeight', 800);
+      const { map } = renderMap();
+      map.emit('load');
+      clickBuilding(map);
+      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ padding: { bottom: 360 } }));
+    });
+
+    it('does not move when the click clears the selection', () => {
+      const { map } = renderMap({ selectedId: 'b1' });
+      map.emit('load');
+      map.queryResult = [];
+      map.emit('click', null, { point: { x: 0, y: 0 } });
+      expect(map.easeTo).not.toHaveBeenCalled();
+    });
+
+    it('does not move for a building it has no geometry for', () => {
+      const { map, onSelect } = renderMap();
+      map.emit('load');
+      clickBuilding(map, 'unknown');
+      expect(onSelect).toHaveBeenCalledWith('unknown');
+      expect(map.easeTo).not.toHaveBeenCalled();
+    });
+
+    it('does not move when the selection changes from outside the map', () => {
+      const { map, rerender, onSelect } = renderMap();
+      map.emit('load');
+      rerender(<MapView buildings={buildings} year={2020} selectedId="b1" onSelect={onSelect} />);
+      rerender(<MapView buildings={buildings} year={2020} selectedId={null} onSelect={onSelect} />);
+      expect(map.easeTo).not.toHaveBeenCalled();
+    });
+
+    it('does not move for a click before the style has loaded', () => {
+      const { map } = renderMap();
+      clickBuilding(map);
+      expect(map.easeTo).not.toHaveBeenCalled();
+    });
   });
 
   it('shows a pointer cursor over buildings only', () => {

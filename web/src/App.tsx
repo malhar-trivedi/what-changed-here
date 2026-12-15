@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { BuildingPanel } from './components/BuildingPanel';
 import { Footer } from './components/Footer';
+import { Legend } from './components/Legend';
 import { MapView } from './components/MapView';
 import { YearSlider } from './components/YearSlider';
 import type { Bundle } from './data/load';
@@ -36,6 +37,7 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
     <div className="app">
       <MapView buildings={buildings} year={year} selectedId={selectedId} onSelect={setSelectedId} />
       <h1 className="app-title">What Changed Here</h1>
+      <Legend year={year} area={meta.area} />
       <div className="bottom-stack">
         {selectedId !== null && (
           <BuildingPanel

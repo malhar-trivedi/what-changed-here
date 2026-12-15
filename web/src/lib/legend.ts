@@ -1,0 +1,18 @@
+import { CHANGE_COLORS } from './mapStyle';
+
+export type LegendRow = { color: string; label: string };
+
+/** What each building color means, in the order the legend shows them. */
+export const LEGEND_ROWS: readonly LegendRow[] = [
+  { color: CHANGE_COLORS.arrivals, label: 'Business registered here' },
+  { color: CHANGE_COLORS.departures, label: 'Business closed here' },
+  { color: CHANGE_COLORS.both, label: 'Both registered and closed' },
+  { color: CHANGE_COLORS.none, label: 'No change' },
+];
+
+export const legendHeading = (year: number): string => `Changes in ${year}`;
+
+/** The muted note about coverage; `area` is the bundle's `meta.area`, such as `mission`. */
+export function coverageNote(area: string): string {
+  return `Data covers the ${area.charAt(0).toUpperCase()}${area.slice(1)} so far.`;
+}

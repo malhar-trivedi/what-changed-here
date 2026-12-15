@@ -1,4 +1,4 @@
-import { buildingAddress, tenantYearsText } from './tenants';
+import { buildingAddress, tenantDetailLine, tenantYearsText } from './tenants';
 import type { Tenant } from '../data/types';
 
 const tenant = (overrides: Partial<Tenant>): Tenant => ({
@@ -8,6 +8,7 @@ const tenant = (overrides: Partial<Tenant>): Tenant => ({
   end: null,
   status: 'open',
   category: null,
+  type: null,
   place: null,
   ...overrides,
 });
@@ -40,6 +41,30 @@ describe('tenantYearsText', () => {
   it('closed with the date unknown, without a start year', () => {
     expect(tenantYearsText(tenant({ status: 'closed_unknown', start: null }))).toBe(
       'registered, year unknown',
+    );
+  });
+});
+
+describe('tenantDetailLine', () => {
+  it('puts the type before the years text, separated by a middle dot', () => {
+    expect(tenantDetailLine(tenant({ type: 'Restaurant', status: 'open', start: 1998 }))).toBe(
+      'Restaurant · registered since 1998',
+    );
+    expect(tenantDetailLine(tenant({ type: 'Personal or beauty service', status: 'closed', start: 2014, end: 2019 }))).toBe(
+      'Personal or beauty service · 2014 to 2019',
+    );
+  });
+
+  it('is just the years text when the type is null', () => {
+    expect(tenantDetailLine(tenant({ type: null, status: 'open', start: 1998 }))).toBe('registered since 1998');
+    expect(tenantDetailLine(tenant({ type: null, status: 'closed_unknown', start: null }))).toBe(
+      'registered, year unknown',
+    );
+  });
+
+  it('ignores the raw category', () => {
+    expect(tenantDetailLine(tenant({ category: 'restaurant', type: null, start: 1998 }))).toBe(
+      'registered since 1998',
     );
   });
 });

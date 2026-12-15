@@ -74,6 +74,30 @@ describe('sample data generator', () => {
     expect(big?.some((tenant) => tenant.category !== null)).toBe(true);
   });
 
+  it('gives every tenant a type: humanized text, never a raw code, or null', () => {
+    const tenants = Object.values(timelines).flat();
+    for (const tenant of tenants) {
+      expect(tenant).toHaveProperty('type');
+      if (tenant.type === null) continue;
+      expect(tenant.type).toMatch(/^[A-Z][^_]*$/);
+    }
+  });
+
+  it('humanizes the category into the type when the tenant has a category', () => {
+    const tenants = Object.values(timelines).flat();
+    const withCategory = tenants.filter((tenant) => tenant.category !== null);
+    expect(withCategory.length).toBeGreaterThan(0);
+    for (const { category, type } of withCategory) {
+      expect(type).toBe(`${category?.charAt(0).toUpperCase()}${category?.slice(1).replaceAll('_', ' ')}`);
+    }
+  });
+
+  it('has tenants with no type, and tenants with a type but no category', () => {
+    const tenants = Object.values(timelines).flat();
+    expect(tenants.some((tenant) => tenant.type === null)).toBe(true);
+    expect(tenants.some((tenant) => tenant.category === null && tenant.type !== null)).toBe(true);
+  });
+
   it('has tenants with a blank address, and a building where none has one', () => {
     const lists = Object.values(timelines);
     expect(lists.some((tenants) => tenants[0]?.address === '' && tenants.some((t) => t.address !== ''))).toBe(true);

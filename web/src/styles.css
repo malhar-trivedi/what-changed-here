@@ -43,6 +43,94 @@ body,
   box-shadow: var(--shadow);
 }
 
+/*
+ * Legend. Wide screens: a card at the bottom left. It sits beside the slider panel once the window
+ * is wide enough to leave room (the slider is 560 px wide and centered), and above it otherwise.
+ * Phones: a "Legend" button under the title that opens the card; it stays under the bottom sheet.
+ */
+.legend {
+  position: fixed;
+  z-index: 1;
+  left: 16px;
+  bottom: 128px;
+}
+
+@media (min-width: 1072px) {
+  .legend {
+    bottom: 16px;
+  }
+}
+
+@media (max-width: 639px) {
+  .legend {
+    top: 56px;
+    left: 12px;
+    bottom: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+}
+
+.legend-toggle {
+  min-height: 36px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--panel);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+
+.legend-card {
+  width: 224px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px;
+  background: var(--panel);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.legend-heading {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.legend-rows {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+.legend-swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+}
+
+.legend-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 /* Slider panel at the bottom center; on narrow screens the building sheet stacks above it. */
 .bottom-stack {
   position: fixed;
@@ -186,8 +274,7 @@ body,
   font-weight: 600;
 }
 
-.tenant-years,
-.tenant-category {
+.tenant-detail {
   font-size: 13px;
   color: var(--muted);
 }

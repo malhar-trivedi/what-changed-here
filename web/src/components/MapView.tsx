@@ -2,11 +2,17 @@ import { AttributionControl, Map as MapLibreMap } from 'maplibre-gl';
 import { useEffect, useRef } from 'react';
 import type { BuildingCollection } from '../data/types';
 import { pickBuildingId } from '../lib/buildingId';
+import { selectionCamera } from '../lib/camera';
+import { boundsRectangle, collectionBounds, featureCentroid } from '../lib/geometry';
+import { coverageLayer, fillLayer, outlineCasingLayer, outlineLayer } from '../lib/mapLayers';
 import {
-  CHANGE_COLORS,
+  COVERAGE_SOURCE_ID,
   FILL_LAYER_ID,
   INITIAL_CENTER,
   INITIAL_ZOOM,
+  MAX_BOUNDS,
+  MIN_ZOOM,
+  OUTLINE_CASING_LAYER_ID,
   OUTLINE_LAYER_ID,
   SOURCE_ID,
   STYLE_URL,
@@ -42,38 +48,43 @@ export function MapView({ buildings, year, selectedId, onSelect }: Props) {
       style: STYLE_URL,
       center: INITIAL_CENTER,
       zoom: INITIAL_ZOOM,
+      minZoom: MIN_ZOOM,
+      maxBounds: MAX_BOUNDS,
       attributionControl: false,
     });
     map.addControl(new AttributionControl({ compact: true }), 'top-right');
     let disposed = false;
 
+    const featuresById = new Map(buildings.features.map((feature) => [feature.properties.id, feature]));
+
     map.on('load', () => {
       if (disposed) return;
       const { year: currentYear, selectedId: currentId } = latest.current;
+      // The coverage outline goes in first, so every building layer is drawn over it.
+      const coverage = collectionBounds(buildings);
+      if (coverage) {
+        map.addSource(COVERAGE_SOURCE_ID, { type: 'geojson', data: boundsRectangle(coverage) });
+        map.addLayer(coverageLayer());
+      }
       map.addSource(SOURCE_ID, { type: 'geojson', data: buildings, promoteId: 'id' });
-      map.addLayer({
-        id: FILL_LAYER_ID,
-        type: 'fill',
-        source: SOURCE_ID,
-        paint: {
-          'fill-color': fillColorExpression(currentYear),
-          'fill-opacity': fillOpacityExpression(currentYear),
-        },
-      });
-      map.addLayer({
-        id: OUTLINE_LAYER_ID,
-        type: 'line',
-        source: SOURCE_ID,
-        filter: selectedOutlineFilter(currentId),
-        paint: { 'line-color': CHANGE_COLORS.selected, 'line-width': 2 },
-      });
+      map.addLayer(fillLayer(currentYear));
+      map.addLayer(outlineCasingLayer(currentId));
+      map.addLayer(outlineLayer(currentId));
       readyMap.current = map;
     });
 
     map.on('click', (event) => {
       if (!readyMap.current) return;
       const features = map.queryRenderedFeatures(event.point, { layers: [FILL_LAYER_ID] });
-      latest.current.onSelect(pickBuildingId(features));
+      const id = pickBuildingId(features);
+      latest.current.onSelect(id);
+      if (id === null) return; // clearing the selection leaves the camera where it is
+      const feature = featuresById.get(id);
+      const center = feature ? featureCentroid(feature) : null;
+      if (center) {
+        const zoom = map.getZoom();
+        map.easeTo(selectionCamera({ center, zoom, width: window.innerWidth, height: window.innerHeight }));
+      }
     });
     map.on('mouseenter', FILL_LAYER_ID, () => {
       map.getCanvas().style.cursor = 'pointer';
@@ -98,7 +109,10 @@ export function MapView({ buildings, year, selectedId, onSelect }: Props) {
   }, [year]);
 
   useEffect(() => {
-    readyMap.current?.setFilter(OUTLINE_LAYER_ID, selectedOutlineFilter(selectedId));
+    const map = readyMap.current;
+    if (!map) return;
+    map.setFilter(OUTLINE_CASING_LAYER_ID, selectedOutlineFilter(selectedId));
+    map.setFilter(OUTLINE_LAYER_ID, selectedOutlineFilter(selectedId));
   }, [selectedId]);
 
   return <div ref={containerRef} className="map" />;

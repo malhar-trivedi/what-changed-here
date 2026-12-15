@@ -1,9 +1,68 @@
 import {
+  CASING_COLOR,
   CHANGE_COLORS,
+  COVERAGE_COLOR,
+  COVERAGE_LAYER_ID,
+  COVERAGE_SOURCE_ID,
+  MAX_BOUNDS,
+  MIN_ZOOM,
+  OUTLINE_CASING_LAYER_ID,
+  OUTLINE_LAYER_ID,
   fillColorExpression,
   fillOpacityExpression,
   selectedOutlineFilter,
 } from './mapStyle';
+
+// Web Mercator on 512 px tiles, as MapLibre does it: pixels spanned by a lon/lat box at a zoom.
+function boxPixels([[west, south], [east, north]]: [[number, number], [number, number]], zoom: number) {
+  const world = 512 * 2 ** zoom;
+  const y = (lat: number) => (0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)) * world;
+  return { width: ((east - west) / 360) * world, height: y(south) - y(north) };
+}
+
+describe('the San Francisco sandbox', () => {
+  it('limits the map to the agreed west, south, east, north box', () => {
+    expect(MAX_BOUNDS).toEqual([[-122.56, 37.68], [-122.32, 37.86]]);
+  });
+
+  it('has a minimum zoom of 11', () => {
+    expect(MIN_ZOOM).toBe(11);
+  });
+
+  it('lets a wide window show the whole city at the minimum zoom', () => {
+    // The city is roughly 0.16 degrees of longitude by 0.125 of latitude.
+    const city: [[number, number], [number, number]] = [[-122.515, 37.708], [-122.355, 37.833]];
+    const { width, height } = boxPixels(city, MIN_ZOOM);
+    expect(width).toBeLessThan(1024);
+    expect(height).toBeLessThan(600);
+  });
+
+  it('is not zoomed out further than needed for that', () => {
+    // One zoom level in, the city no longer fits a 600 px tall window, so the minimum is the right order.
+    const city: [[number, number], [number, number]] = [[-122.515, 37.708], [-122.355, 37.833]];
+    expect(boxPixels(city, MIN_ZOOM + 1).height).toBeGreaterThan(600);
+  });
+
+  it('has the sandbox itself fit a 1024 by 768 window at the minimum zoom', () => {
+    const { width, height } = boxPixels(MAX_BOUNDS, MIN_ZOOM);
+    expect(width).toBeLessThan(1024);
+    expect(height).toBeLessThan(768);
+  });
+});
+
+describe('layer ids and colors', () => {
+  it('names the casing, the outline and the coverage outline', () => {
+    expect(OUTLINE_CASING_LAYER_ID).toBe('buildings-outline-casing');
+    expect(OUTLINE_LAYER_ID).toBe('buildings-outline');
+    expect(COVERAGE_SOURCE_ID).toBe('coverage');
+    expect(COVERAGE_LAYER_ID).toBe('coverage-outline');
+  });
+
+  it('uses a dark casing and a slate coverage outline', () => {
+    expect(CASING_COLOR).toBe('#1F2A2E');
+    expect(COVERAGE_COLOR).toBe('#6E8388');
+  });
+});
 
 describe('change colors', () => {
   it('uses the agreed palette', () => {
