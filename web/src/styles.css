@@ -17,9 +17,10 @@
   --font-ui: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Instrument Serif', Georgia, serif;
   /* Layout. --bar-h is the height of .bottom-bar (the slider panel); whatever rides above it is placed
-     from it. A first estimate: measure the real height in a browser and tune it here. */
+     from it. Measured in Chrome at 117 px (padding 20 + strip and range 76 + footer 21); retune it if
+     the contents of that panel change height. */
   --gutter: 16px;
-  --bar-h: 120px;
+  --bar-h: 117px;
   font-family: var(--font-ui);
   color: var(--ink);
 }
@@ -107,8 +108,8 @@ body,
 
 /*
  * Legend. Wide screens: a card at the bottom left. It sits beside the slider panel once the window
- * is wide enough to leave room (the slider is 560 px wide and centered, so 1072 px leaves
- * (1072 - 560) / 2 = 256 px per side: a gutter, the 224 px card and a gutter), and above it otherwise.
+ * is wide enough to leave room (the slider is 560 px wide and centered, so 1104 px leaves
+ * (1104 - 560) / 2 = 272 px per side: a gutter, the 240 px card and a gutter), and above it otherwise.
  * Phones: a "Legend" button under the title that opens the card; it stays under the bottom sheet.
  */
 .legend {
@@ -118,7 +119,7 @@ body,
   bottom: calc(var(--gutter) + var(--bar-h) + 8px);
 }
 
-@media (min-width: 1072px) {
+@media (min-width: 1104px) {
   .legend {
     bottom: var(--gutter);
   }
@@ -152,7 +153,7 @@ body,
 }
 
 .legend-card {
-  width: 224px;
+  width: 240px;
   max-width: calc(100vw - 24px);
   padding: 12px 14px;
   border-radius: var(--radius-panel);
@@ -179,6 +180,7 @@ body,
   gap: 8px;
   width: fit-content;
   padding: 3px 10px 3px 8px;
+  white-space: nowrap;
   font-size: 13px;
   line-height: 1.25;
   border: 1px solid var(--line);
@@ -387,6 +389,19 @@ body,
   border-radius: 50%;
   box-shadow: 0 0 0 1px var(--accent);
   transition: transform 120ms ease;
+}
+
+/* The range's box overlaps the strip, so its keyboard focus ring goes on the thumb, not the whole box. */
+.year-range:focus-visible {
+  outline: none;
+}
+
+.year-range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px var(--panel-solid), 0 0 0 4px var(--accent);
+}
+
+.year-range:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 2px var(--panel-solid), 0 0 0 4px var(--accent);
 }
 
 .year-range:hover::-webkit-slider-thumb,
