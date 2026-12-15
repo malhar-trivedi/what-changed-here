@@ -1,5 +1,5 @@
 import type { Tenant } from '../data/types';
-import { buildingAddress, tenantYearsText } from '../lib/tenants';
+import { buildingAddress, tenantDetailLine } from '../lib/tenants';
 
 type Props = {
   tenants: readonly Tenant[];
@@ -25,12 +25,9 @@ export function BuildingPanel({ tenants, onClose }: Props) {
             <span className="tenant-name" data-testid="tenant-name">
               {tenant.name}
             </span>
-            <span className="tenant-years">{tenantYearsText(tenant)}</span>
-            {tenant.category !== null && (
-              <span className="tenant-category" data-testid="tenant-category">
-                {tenant.category}
-              </span>
-            )}
+            <span className="tenant-detail" data-testid="tenant-detail">
+              {tenantDetailLine(tenant)}
+            </span>
           </li>
         ))}
       </ul>

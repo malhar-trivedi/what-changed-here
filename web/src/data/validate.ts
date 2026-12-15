@@ -50,6 +50,7 @@ function isTenant(value: unknown): value is Tenant {
     isNullOr(isNumber)(value.end) &&
     TENANT_STATUSES.includes(value.status) &&
     isNullOr(isString)(value.category) &&
+    isNullOr(isString)(value.type) &&
     isNullOr(isString)(value.place)
   );
 }

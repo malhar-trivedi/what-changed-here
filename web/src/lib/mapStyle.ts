@@ -5,9 +5,22 @@ export const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 export const INITIAL_CENTER: [number, number] = [-122.4148, 37.7599];
 export const INITIAL_ZOOM = 14.5;
 
+/** The map is sandboxed to San Francisco: west, south, east, north. */
+export const MAX_BOUNDS: [[number, number], [number, number]] = [
+  [-122.56, 37.68],
+  [-122.32, 37.86],
+];
+/** Low enough that a wide window shows the whole city (about 0.16 by 0.125 degrees). */
+export const MIN_ZOOM = 11;
+
 export const SOURCE_ID = 'buildings';
 export const FILL_LAYER_ID = 'buildings-fill';
+/** The selection outline is a dark casing under a lavender line, both filtered to the selected id. */
+export const OUTLINE_CASING_LAYER_ID = 'buildings-outline-casing';
 export const OUTLINE_LAYER_ID = 'buildings-outline';
+/** The dashed rectangle that bounds every building, drawn under the building layers. */
+export const COVERAGE_SOURCE_ID = 'coverage';
+export const COVERAGE_LAYER_ID = 'coverage-outline';
 
 export const CHANGE_COLORS = {
   arrivals: '#2BB3A3',
@@ -16,6 +29,9 @@ export const CHANGE_COLORS = {
   none: '#6E8388',
   selected: '#C9A8FF',
 } as const;
+
+export const CASING_COLOR = '#1F2A2E';
+export const COVERAGE_COLOR = '#6E8388';
 
 const CHANGED_OPACITY = 0.85;
 const UNCHANGED_OPACITY = 0.35;

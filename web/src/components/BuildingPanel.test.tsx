@@ -9,6 +9,7 @@ const tenant = (overrides: Partial<Tenant>): Tenant => ({
   end: null,
   status: 'open',
   category: null,
+  type: null,
   place: null,
   ...overrides,
 });
@@ -48,19 +49,42 @@ describe('BuildingPanel', () => {
     expect(names).toEqual(['Zeta', 'Alpha', 'Mid']);
   });
 
-  it('shows the years text and the category when present', () => {
+  it('shows the name, then one muted line with the type and the years', () => {
     const tenants = [
-      tenant({ name: 'Foreign Cinema', start: 1998, status: 'open', category: 'restaurant' }),
-      tenant({ name: 'Old Shop', start: 2014, end: 2019, status: 'closed' }),
+      tenant({ name: 'Foreign Cinema', start: 1998, status: 'open', type: 'Restaurant' }),
+      tenant({ name: 'Old Shop', start: 2014, end: 2019, status: 'closed', type: 'Retail trade' }),
     ];
     render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
-    const [first, second] = rows();
-    expect(first).toHaveTextContent('Foreign Cinema');
-    expect(first).toHaveTextContent('registered since 1998');
-    expect(first).toHaveTextContent('restaurant');
-    expect(second).toHaveTextContent('Old Shop');
-    expect(second).toHaveTextContent('2014 to 2019');
-    expect(within(second as HTMLElement).queryByTestId('tenant-category')).not.toBeInTheDocument();
+    const [first, second] = rows() as [HTMLElement, HTMLElement];
+    expect(within(first).getByTestId('tenant-name')).toHaveTextContent(/^Foreign Cinema$/);
+    expect(within(first).getByTestId('tenant-detail')).toHaveTextContent(/^Restaurant · registered since 1998$/);
+    expect(within(second).getByTestId('tenant-name')).toHaveTextContent(/^Old Shop$/);
+    expect(within(second).getByTestId('tenant-detail')).toHaveTextContent(/^Retail trade · 2014 to 2019$/);
+  });
+
+  it('puts the name above the detail line', () => {
+    render(<BuildingPanel tenants={[tenant({ name: 'A', type: 'Cafe', start: 2015 })]} onClose={() => {}} />);
+    const row = rows()[0] as HTMLElement;
+    const name = within(row).getByTestId('tenant-name');
+    const detail = within(row).getByTestId('tenant-detail');
+    expect(name.compareDocumentPosition(detail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows just the years when the type is null', () => {
+    const tenants = [tenant({ name: 'Anon', start: null, status: 'open', type: null })];
+    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
+    expect(within(rows()[0] as HTMLElement).getByTestId('tenant-detail')).toHaveTextContent(
+      /^registered, year unknown$/,
+    );
+  });
+
+  it('shows the type, not the raw category', () => {
+    const tenants = [tenant({ name: 'Foreign Cinema', start: 1998, category: 'restaurant', type: 'Dining' })];
+    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
+    const row = rows()[0] as HTMLElement;
+    expect(row).toHaveTextContent('Dining · registered since 1998');
+    expect(row).not.toHaveTextContent('restaurant');
+    expect(within(row).queryByTestId('tenant-category')).not.toBeInTheDocument();
   });
 
   it('renders every tenant of a large building', () => {

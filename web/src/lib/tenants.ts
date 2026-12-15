@@ -13,6 +13,12 @@ export function tenantYearsText(tenant: Tenant): string {
   }
 }
 
+/** The muted line under a tenant name: `<type> · <years text>`, or just the years text when there is no type. */
+export function tenantDetailLine(tenant: Tenant): string {
+  const years = tenantYearsText(tenant);
+  return tenant.type === null ? years : `${tenant.type} · ${years}`;
+}
+
 /** The first tenant address that is not blank, or null when there is none. */
 export function buildingAddress(tenants: readonly Tenant[]): string | null {
   for (const { address } of tenants) {

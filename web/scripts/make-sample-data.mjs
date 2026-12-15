@@ -16,6 +16,11 @@ const LAST_YEAR = Number(REGISTRY_AS_OF.slice(0, 4));
 
 // --- Tenants -------------------------------------------------------------------------------
 
+// The contract's display `type`: the category humanized (underscores become spaces, first letter
+// upper-case). A tenant with no category may still carry an explicit type (as if from the registry).
+const humanize = (category) => `${category.charAt(0).toUpperCase()}${category.slice(1).replaceAll('_', ' ')}`;
+const withType = (tenant, type) => ({ ...tenant, type });
+
 // address: undefined uses the building address, '' means the registry had none.
 const open = (name, start, category = null, address) => ({ name, start, end: null, status: 'open', category, address });
 const closed = (name, start, end, category = null, address) => ({ name, start, end, status: 'closed', category, address });
@@ -28,13 +33,13 @@ const SMALL_BUILDINGS = [
   [open('Marigold Cafe', 2015, 'cafe')], // 2015 arrival
   [closed('Lumen Books', 2009, 2016, 'bookstore')], // 2016 departure
   [closed('Quill Print', 2012, 2018, 'printing_services'), open('Fern Studio', 2018, 'yoga_studio')], // 2018 both
-  [open('Plum Bakery', 2021, 'bakery', ''), open('Anon Tailor', null, null)], // 2021 arrival; first address blank
+  [open('Plum Bakery', 2021, 'bakery', ''), withType(open('Anon Tailor', null, null), 'Personal services')], // 2021 arrival; first address blank
   [open('Iron Gym', 2005, 'gym'), closed('Pixel Repair', 2017, 2020, 'electronics')], // 2017 arrival, 2020 departure
   [open('Harbor Dental', 1999, 'dentist'), adminClosed('Opal Nails', 2013, 'beauty_salon')], // never a change
   // Valencia St, east side
   [open('Saffron Kitchen', 2014, 'restaurant'), closed('Moss Florist', 2014, 2016, 'florist')], // 2014 arrival, 2016 departure
   [open('Tide Tea', 2022, 'cafe'), closed('Kite Games', 2022, 2024, 'toy_store'), open('Lark Records', 2024, 'music_store')], // 2022 arrival, 2024 both
-  [open('Nimbus Cleaners', null), closed('Ember Pizza', 2019, 2019, 'restaurant')], // 2019 both (one tenant)
+  [withType(open('Nimbus Cleaners', null), 'Dry cleaning - retail'), closed('Ember Pizza', 2019, 2019, 'restaurant')], // 2019 both (one tenant)
   [open('Quiet Co.', 2020, null, '')], // 2020 arrival; no address at all
   [closed('Juniper Salon', 2016, 2023, 'beauty_salon'), open('Sol Juice', 2023, 'juice_bar')], // 2016 arrival, 2023 both
   [open('Granite Bank', 1985, 'bank')], // never a change
@@ -56,26 +61,32 @@ const SMALL_BUILDINGS = [
 
 const CATEGORIES = ['restaurant', 'cafe', 'clothing_store', 'beauty_salon', 'bar', 'grocery_store'];
 
-/** 60 tenants cycling through every status, with and without a start year and a category. */
+/** The i-th of the 60 big-building tenants: every status, with and without a start year and a category. */
+function bigTenant(i) {
+  const name = `Unit ${String(i + 1).padStart(2, '0')} ${['Shoes', 'Tacos', 'Print', 'Salon', 'Tea', 'Games'][i % 6]}`;
+  const category = i % 3 === 0 ? null : CATEGORIES[i % CATEGORIES.length];
+  const start = 1995 + ((i * 5) % 28);
+  switch (i % 6) {
+    case 0:
+      return open(name, start, category);
+    case 1:
+      return closed(name, start, Math.min(LAST_YEAR, start + 1 + (i % 6)), category);
+    case 2:
+      return adminClosed(name, start, category);
+    case 3:
+      return open(name, null, category);
+    case 4:
+      return adminClosed(name, null, category);
+    default:
+      return closed(name, null, FIRST_YEAR + (i % 13), category);
+  }
+}
+
+/** 60 tenants cycling through every status. Without a category, every other one still has a type. */
 function bigBuildingTenants() {
   return Array.from({ length: 60 }, (_, i) => {
-    const name = `Unit ${String(i + 1).padStart(2, '0')} ${['Shoes', 'Tacos', 'Print', 'Salon', 'Tea', 'Games'][i % 6]}`;
-    const category = i % 3 === 0 ? null : CATEGORIES[i % CATEGORIES.length];
-    const start = 1995 + ((i * 5) % 28);
-    switch (i % 6) {
-      case 0:
-        return open(name, start, category);
-      case 1:
-        return closed(name, start, Math.min(LAST_YEAR, start + 1 + (i % 6)), category);
-      case 2:
-        return adminClosed(name, start, category);
-      case 3:
-        return open(name, null, category);
-      case 4:
-        return adminClosed(name, null, category);
-      default:
-        return closed(name, null, FIRST_YEAR + (i % 13), category);
-    }
+    const tenant = bigTenant(i);
+    return tenant.category === null && i % 2 === 0 ? withType(tenant, 'Retail trade') : tenant;
   });
 }
 
@@ -196,13 +207,14 @@ function buildSampleBundle() {
   const entries = places.map((place, index) => {
     const specs = SMALL_BUILDINGS[index] === 'BIG' ? bigBuildingTenants() : SMALL_BUILDINGS[index];
     const tenants = sortTenants(
-      specs.map(({ name, start, end, status, category, address }) => ({
+      specs.map(({ name, start, end, status, category, type, address }) => ({
         name,
         address: address ?? place.address,
         start,
         end,
         status,
         category,
+        type: type !== undefined ? type : category === null ? null : humanize(category),
         place: null,
       })),
     );

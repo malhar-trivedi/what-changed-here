@@ -20,7 +20,10 @@ export type Tenant = {
   start: number | null;
   end: number | null;
   status: TenantStatus;
+  /** Raw Overture category, kept for provenance. The app shows `type`, not this. */
   category: string | null;
+  /** Display label for the kind of business (never a raw code), or null when unknown. */
+  type: string | null;
   place: string | null;
 };
 

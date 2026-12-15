@@ -18,6 +18,7 @@ const tenant: Tenant = {
   end: null,
   status: 'open',
   category: 'restaurant',
+  type: 'Restaurant',
   place: null,
 };
 
@@ -144,6 +145,22 @@ describe('loadTimelines', () => {
 
   it('reports a tenant with an unknown status', async () => {
     stubFetch(() => respond({ b1: [{ ...tenant, status: 'gone' }] }));
+    await expect(loadTimelines()).rejects.toMatchObject({ file: 'timelines.json' });
+  });
+
+  it('accepts a tenant whose type is null', async () => {
+    stubFetch(() => respond({ b1: [{ ...tenant, type: null }] }));
+    await expect(loadTimelines()).resolves.toEqual({ b1: [{ ...tenant, type: null }] });
+  });
+
+  it('reports a tenant without a type key', async () => {
+    const { type: _type, ...withoutType } = tenant;
+    stubFetch(() => respond({ b1: [withoutType] }));
+    await expect(loadTimelines()).rejects.toMatchObject({ file: 'timelines.json' });
+  });
+
+  it('reports a tenant whose type is not a string', async () => {
+    stubFetch(() => respond({ b1: [{ ...tenant, type: 7 }] }));
     await expect(loadTimelines()).rejects.toMatchObject({ file: 'timelines.json' });
   });
 });

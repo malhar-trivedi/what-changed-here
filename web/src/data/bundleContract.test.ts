@@ -32,6 +32,7 @@ const tenant = (overrides: Partial<Tenant>): Tenant => ({
   end: null,
   status: 'open',
   category: null,
+  type: null,
   place: null,
   ...overrides,
 });
@@ -63,7 +64,7 @@ function validBundle(): Bundle {
     },
     timelines: {
       b1: [
-        tenant({ name: 'A', start: 2014, end: 2015, status: 'closed' }),
+        tenant({ name: 'A', start: 2014, end: 2015, status: 'closed', category: 'cafe', type: 'Cafe' }),
         tenant({ name: 'B', start: 2015, status: 'open' }),
       ],
       b2: [
@@ -164,6 +165,20 @@ describe('contractViolations', () => {
     expect(swapped).toContainEqual(expect.stringContaining('sorted'));
     const nullFirst = violationsAfter((b) => b.timelines.b2!.reverse());
     expect(nullFirst).toContainEqual(expect.stringContaining('sorted'));
+  });
+
+  it('accepts a tenant whose type is null or text', () => {
+    expect(violationsAfter((b) => (b.timelines.b1![0]!.type = null))).toEqual([]);
+    expect(violationsAfter((b) => (b.timelines.b1![1]!.type = 'Restaurant - under 1,000 sqft'))).toEqual([]);
+  });
+
+  it('rejects a tenant without a type key, or with a type that is not text or null', () => {
+    expect(violationsAfter((b) => delete (b.timelines.b1![0] as Partial<Tenant>).type)).toContainEqual(
+      expect.stringContaining('timelines.json'),
+    );
+    expect(violationsAfter((b) => ((b.timelines.b1![0] as { type: unknown }).type = 7))).toContainEqual(
+      expect.stringContaining('timelines.json'),
+    );
   });
 
   it('rejects a tenant with a missing key or an unknown status', () => {

@@ -39,9 +39,19 @@ const tenants: Tenant[] = [
     end: null,
     status: 'open',
     category: 'restaurant',
+    type: 'Restaurant',
     place: null,
   },
-  { name: 'Old Shop', address: '', start: 2014, end: 2019, status: 'closed', category: null, place: null },
+  {
+    name: 'Old Shop',
+    address: '',
+    start: 2014,
+    end: 2019,
+    status: 'closed',
+    category: null,
+    type: null,
+    place: null,
+  },
 ];
 
 const buildings = {
@@ -108,6 +118,25 @@ describe('App', () => {
     fireEvent.change(await screen.findByRole('slider', { name: 'Year' }), { target: { value: '2017' } });
     expect(screen.getByTestId('year-numeral')).toHaveTextContent('2017');
     expect(screen.getByTestId('map')).toHaveAttribute('data-year', '2017');
+  });
+
+  it('shows the legend for the selected year and the area of the data', async () => {
+    stubData();
+    render(<App />);
+    expect(await screen.findByRole('heading', { name: 'Changes in 2020' })).toBeInTheDocument();
+    expect(screen.getByText('Data covers the Mission so far.')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('slider', { name: 'Year' }), { target: { value: '2017' } });
+    expect(screen.getByRole('heading', { name: 'Changes in 2017' })).toBeInTheDocument();
+  });
+
+  it('shows the tenant type with the years in the panel', async () => {
+    stubData();
+    render(<App />);
+    fireEvent.click(await screen.findByText('pick b1'));
+    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    expect(panel).toHaveTextContent('Restaurant · registered since 1998');
+    expect(panel).toHaveTextContent('2014 to 2019');
+    expect(panel).not.toHaveTextContent('· 2014 to 2019');
   });
 
   it('opens the panel for a selected building and closes it again', async () => {
