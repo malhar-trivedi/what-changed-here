@@ -27,3 +27,49 @@ export function buildingAddress(tenants: readonly Tenant[]): string | null {
   }
   return null;
 }
+
+/** How a tenant relates to one selected year. */
+export type TenantActivity = {
+  /** Registered at the building in that year: arrived, left, or in place the whole year. */
+  active: boolean;
+  /** The registry start year is that year. */
+  isNew: boolean;
+  /** The registry end year is that year. */
+  isClosed: boolean;
+};
+
+/**
+ * Whether a tenant was active in `year`, with the New and Closed flags. The flags use the same
+ * `start === year` and `end === year` rules as the building year codes on the map, and
+ * administratively closed rows (dates unclear) are never active and never flagged.
+ */
+export function tenantActivity(tenant: Tenant, year: number): TenantActivity {
+  if (tenant.status === 'closed_unknown') return { active: false, isNew: false, isClosed: false };
+  const { start, end } = tenant;
+  const isNew = start === year;
+  const isClosed = end !== null && end === year;
+  const inPlace = start !== null && start < year && (end === null || end > year);
+  return { active: isNew || isClosed || inPlace, isNew, isClosed };
+}
+
+export type ActiveTenant = { tenant: Tenant; isNew: boolean; isClosed: boolean };
+
+/**
+ * Splits a building's tenants for `year`: those active that year, rows with a New or Closed flag
+ * first and the rest after, and everyone else. Each part keeps the order of the input.
+ */
+export function splitTenantsByYear(
+  tenants: readonly Tenant[],
+  year: number,
+): { active: ActiveTenant[]; others: Tenant[] } {
+  const flagged: ActiveTenant[] = [];
+  const steady: ActiveTenant[] = [];
+  const others: Tenant[] = [];
+  for (const tenant of tenants) {
+    const { active, isNew, isClosed } = tenantActivity(tenant, year);
+    if (!active) others.push(tenant);
+    else if (isNew || isClosed) flagged.push({ tenant, isNew, isClosed });
+    else steady.push({ tenant, isNew, isClosed });
+  }
+  return { active: [...flagged, ...steady], others };
+}

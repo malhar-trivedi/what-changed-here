@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import type { Meta, Tenant } from './data/types';
 
@@ -16,6 +16,7 @@ vi.mock('./components/MapView', () => ({
       data-features={props.buildings.features.length}
     >
       <button onClick={() => props.onSelect('b1')}>pick b1</button>
+      <button onClick={() => props.onSelect('b2')}>pick b2</button>
       <button onClick={() => props.onSelect(null)}>pick nothing</button>
     </div>
   ),
@@ -27,8 +28,8 @@ const meta: Meta = {
   overture_release: '2026-11-18.0',
   first_year: 2014,
   last_year: 2026,
-  building_count: 1,
-  tenant_count: 2,
+  building_count: 2,
+  tenant_count: 4,
 };
 
 const tenants: Tenant[] = [
@@ -54,6 +55,29 @@ const tenants: Tenant[] = [
   },
 ];
 
+const otherTenants: Tenant[] = [
+  {
+    name: 'Corner Cafe',
+    address: '1 OTHER ST San Francisco CA 94110',
+    start: 2016,
+    end: null,
+    status: 'open',
+    category: null,
+    type: 'Food service',
+    place: null,
+  },
+  {
+    name: 'Next Door Gym',
+    address: '',
+    start: 2024,
+    end: null,
+    status: 'open',
+    category: null,
+    type: null,
+    place: null,
+  },
+];
+
 const buildings = {
   type: 'FeatureCollection',
   features: [
@@ -62,13 +86,18 @@ const buildings = {
       properties: { id: 'b1', n: 2, y2020: 0 },
       geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] },
     },
+    {
+      type: 'Feature',
+      properties: { id: 'b2', n: 2, y2020: 0 },
+      geometry: { type: 'Polygon', coordinates: [[[2, 2], [3, 2], [3, 3], [2, 2]]] },
+    },
   ],
 };
 
 const files: Record<string, unknown> = {
   'meta.json': meta,
   'buildings.geojson': buildings,
-  'timelines.json': { b1: tenants },
+  'timelines.json': { b1: tenants, b2: otherTenants },
 };
 
 function stubData(failing?: string) {
@@ -107,7 +136,7 @@ describe('App', () => {
     expect(slider).toHaveAttribute('min', '2014');
     expect(slider).toHaveAttribute('max', '2026');
     expect(screen.getByTestId('map')).toHaveAttribute('data-year', '2020');
-    expect(screen.getByTestId('map')).toHaveAttribute('data-features', '1');
+    expect(screen.getByTestId('map')).toHaveAttribute('data-features', '2');
     expect(container).toHaveTextContent('Registry as of 2026-12-14 · Overture release 2026-11-18.0');
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
   });
@@ -135,6 +164,7 @@ describe('App', () => {
     fireEvent.click(await screen.findByText('pick b1'));
     const panel = screen.getByRole('complementary', { name: 'Building details' });
     expect(panel).toHaveTextContent('Restaurant · registered since 1998');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Show 1 other record' }));
     expect(panel).toHaveTextContent('2014 to 2019');
     expect(panel).not.toHaveTextContent('· 2014 to 2019');
   });
@@ -145,13 +175,79 @@ describe('App', () => {
     fireEvent.click(await screen.findByText('pick b1'));
     const panel = screen.getByRole('complementary', { name: 'Building details' });
     expect(panel).toHaveTextContent('2534 MISSION ST San Francisco CA 94110');
-    expect(panel).toHaveTextContent('2 tenants');
+    expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
     expect(panel).toHaveTextContent('Foreign Cinema');
     expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b1');
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
     expect(screen.getByTestId('map')).toHaveAttribute('data-selected', '');
+  });
+
+  it('shows who was active in the slider year, with New and Closed badges, and follows the slider', async () => {
+    stubData();
+    render(<App />);
+    fireEvent.click(await screen.findByText('pick b1'));
+    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
+    expect(within(panel).queryByText('Old Shop')).not.toBeInTheDocument();
+    expect(within(panel).queryByTestId('badge-closed')).not.toBeInTheDocument();
+
+    const slider = screen.getByRole('slider', { name: 'Year' });
+    fireEvent.change(slider, { target: { value: '2019' } });
+    expect(panel).toHaveTextContent('2 active in 2019 · 2 in all');
+    const names = within(panel).getAllByTestId('tenant-name').map((name) => name.textContent);
+    expect(names).toEqual(['Old Shop', 'Foreign Cinema']);
+    expect(within(panel).getByTestId('badge-closed')).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: /other record/ })).not.toBeInTheDocument();
+
+    fireEvent.change(slider, { target: { value: '2014' } });
+    expect(within(panel).getByTestId('badge-new')).toBeInTheDocument();
+    expect(panel).toHaveTextContent('2 active in 2014 · 2 in all');
+  });
+
+  it('says so when nobody was registered in the slider year, and still lists everyone under other records', async () => {
+    stubData();
+    render(<App />);
+    fireEvent.click(await screen.findByText('pick b2'));
+    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    fireEvent.change(screen.getByRole('slider', { name: 'Year' }), { target: { value: '2014' } });
+    expect(panel).toHaveTextContent('Nothing registered here in 2014.');
+    expect(panel).toHaveTextContent('0 active in 2014 · 2 in all');
+    fireEvent.click(within(panel).getByRole('button', { name: 'Show 2 other records' }));
+    expect(within(panel).getAllByTestId('tenant-name').map((name) => name.textContent)).toEqual([
+      'Corner Cafe',
+      'Next Door Gym',
+    ]);
+  });
+
+  it('collapses the other records when the year changes', async () => {
+    stubData();
+    render(<App />);
+    fireEvent.click(await screen.findByText('pick b1'));
+    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    fireEvent.click(within(panel).getByRole('button', { name: 'Show 1 other record' }));
+    expect(within(panel).getByRole('button', { name: 'Hide other records' })).toHaveAttribute('aria-expanded', 'true');
+    expect(within(panel).getByText('Old Shop')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('slider', { name: 'Year' }), { target: { value: '2021' } });
+    expect(within(panel).getByRole('button', { name: 'Show 1 other record' })).toHaveAttribute('aria-expanded', 'false');
+    expect(within(panel).queryByText('Old Shop')).not.toBeInTheDocument();
+  });
+
+  it('collapses the other records when another building is selected', async () => {
+    stubData();
+    render(<App />);
+    fireEvent.click(await screen.findByText('pick b1'));
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 other record' }));
+    expect(screen.getByText('Old Shop')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('pick b2'));
+    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    expect(panel).toHaveTextContent('1 OTHER ST San Francisco CA 94110');
+    expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
+    expect(within(panel).getByRole('button', { name: 'Show 1 other record' })).toHaveAttribute('aria-expanded', 'false');
+    expect(within(panel).queryByText('Next Door Gym')).not.toBeInTheDocument();
   });
 
   it('closes the panel when the map reports a click on empty ground', async () => {

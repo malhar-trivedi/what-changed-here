@@ -1,4 +1,4 @@
-import { buildingAddress, tenantDetailLine, tenantYearsText } from './tenants';
+import { buildingAddress, splitTenantsByYear, tenantActivity, tenantDetailLine, tenantYearsText } from './tenants';
 import type { Tenant } from '../data/types';
 
 const tenant = (overrides: Partial<Tenant>): Tenant => ({
@@ -86,5 +86,174 @@ describe('buildingAddress', () => {
   it('is null when no tenant has an address', () => {
     expect(buildingAddress([tenant({ address: '' }), tenant({ address: '' })])).toBeNull();
     expect(buildingAddress([])).toBeNull();
+  });
+});
+
+describe('tenantActivity', () => {
+  const flags = (t: Tenant, year: number) => {
+    const { active, isNew, isClosed } = tenantActivity(t, year);
+    return { active, isNew, isClosed };
+  };
+  const quiet = { active: false, isNew: false, isClosed: false };
+
+  it('open tenant: active from its start year on, New only in the start year', () => {
+    const t = tenant({ status: 'open', start: 2018, end: null });
+    expect(flags(t, 2017)).toEqual(quiet);
+    expect(flags(t, 2018)).toEqual({ active: true, isNew: true, isClosed: false });
+    expect(flags(t, 2019)).toEqual({ active: true, isNew: false, isClosed: false });
+    expect(flags(t, 2026)).toEqual({ active: true, isNew: false, isClosed: false });
+  });
+
+  it('closed tenant: active through its end year, Closed only in the end year', () => {
+    const t = tenant({ status: 'closed', start: 2015, end: 2019 });
+    expect(flags(t, 2014)).toEqual(quiet);
+    expect(flags(t, 2015)).toEqual({ active: true, isNew: true, isClosed: false });
+    expect(flags(t, 2017)).toEqual({ active: true, isNew: false, isClosed: false });
+    expect(flags(t, 2019)).toEqual({ active: true, isNew: false, isClosed: true });
+    expect(flags(t, 2020)).toEqual(quiet);
+  });
+
+  it('is both New and Closed when it starts and ends in the same year', () => {
+    const t = tenant({ status: 'closed', start: 2016, end: 2016 });
+    expect(flags(t, 2016)).toEqual({ active: true, isNew: true, isClosed: true });
+    expect(flags(t, 2015)).toEqual(quiet);
+    expect(flags(t, 2017)).toEqual(quiet);
+  });
+
+  it('closed with an unknown start is active only in its end year, with Closed', () => {
+    const t = tenant({ status: 'closed', start: null, end: 2019 });
+    expect(flags(t, 2018)).toEqual(quiet);
+    expect(flags(t, 2019)).toEqual({ active: true, isNew: false, isClosed: true });
+    expect(flags(t, 2020)).toEqual(quiet);
+  });
+
+  it('open with an unknown start is never active', () => {
+    const t = tenant({ status: 'open', start: null, end: null });
+    for (const year of [2014, 2020, 2026]) expect(flags(t, year)).toEqual(quiet);
+  });
+
+  it('administratively closed (closed_unknown) is never active and never badged', () => {
+    const withStart = tenant({ status: 'closed_unknown', start: 2018, end: null });
+    for (const year of [2017, 2018, 2019, 2026]) expect(flags(withStart, year)).toEqual(quiet);
+    const noStart = tenant({ status: 'closed_unknown', start: null, end: null });
+    expect(flags(noStart, 2020)).toEqual(quiet);
+  });
+
+  it('an end year earlier than the start year is active only in those two years', () => {
+    const t = tenant({ status: 'closed', start: 2018, end: 2016 });
+    expect(flags(t, 2015)).toEqual(quiet);
+    expect(flags(t, 2016)).toEqual({ active: true, isNew: false, isClosed: true });
+    expect(flags(t, 2017)).toEqual(quiet);
+    expect(flags(t, 2018)).toEqual({ active: true, isNew: true, isClosed: false });
+    expect(flags(t, 2019)).toEqual(quiet);
+    expect(flags(t, 2020)).toEqual(quiet);
+  });
+});
+
+describe('splitTenantsByYear', () => {
+  it('puts badged rows first, then the other active rows, each part in file order', () => {
+    const tenants = [
+      tenant({ name: 'Steady A', status: 'open', start: 2010 }),
+      tenant({ name: 'Arrived B', status: 'open', start: 2020 }),
+      tenant({ name: 'Steady C', status: 'open', start: 2012 }),
+      tenant({ name: 'Left D', status: 'closed', start: 2011, end: 2020 }),
+      tenant({ name: 'Steady E', status: 'closed', start: 2011, end: 2025 }),
+    ];
+    const { active, others } = splitTenantsByYear(tenants, 2020);
+    expect(active.map((a) => a.tenant.name)).toEqual(['Arrived B', 'Left D', 'Steady A', 'Steady C', 'Steady E']);
+    expect(active.map((a) => [a.isNew, a.isClosed])).toEqual([
+      [true, false],
+      [false, true],
+      [false, false],
+      [false, false],
+      [false, false],
+    ]);
+    expect(others).toEqual([]);
+  });
+
+  it('keeps the tenants that are not active in file order as the other records', () => {
+    const tenants = [
+      tenant({ name: 'Future', status: 'open', start: 2024 }),
+      tenant({ name: 'Here', status: 'open', start: 2010 }),
+      tenant({ name: 'Admin', status: 'closed_unknown', start: 2011 }),
+      tenant({ name: 'Gone', status: 'closed', start: 2012, end: 2015 }),
+      tenant({ name: 'No start', status: 'open', start: null }),
+    ];
+    const { active, others } = splitTenantsByYear(tenants, 2020);
+    expect(active.map((a) => a.tenant.name)).toEqual(['Here']);
+    expect(others.map((t) => t.name)).toEqual(['Future', 'Admin', 'Gone', 'No start']);
+  });
+
+  it('loses no tenant: active plus others is the whole list', () => {
+    const tenants = Array.from({ length: 40 }, (_, i) =>
+      tenant({
+        name: `T${i}`,
+        status: i % 7 === 0 ? 'closed_unknown' : i % 3 === 0 ? 'closed' : 'open',
+        start: i % 5 === 0 ? null : 2010 + (i % 12),
+        end: i % 3 === 0 && i % 7 !== 0 ? 2012 + (i % 14) : null,
+      }),
+    );
+    for (const year of [2014, 2019, 2020, 2026]) {
+      const { active, others } = splitTenantsByYear(tenants, year);
+      expect(active.length + others.length).toBe(tenants.length);
+      expect(new Set([...active.map((a) => a.tenant), ...others]).size).toBe(tenants.length);
+    }
+  });
+
+  it('is empty on both sides for no tenants', () => {
+    expect(splitTenantsByYear([], 2020)).toEqual({ active: [], others: [] });
+  });
+});
+
+// The map colors a building from the same two rules, so the badges must agree with the code.
+describe('badges agree with the building year code on the map', () => {
+  // The contract's rule, written out on its own: closed_unknown rows are ignored; arrival is
+  // start === Y, departure is end === Y; code 0 none, 1 arrivals, 2 departures, 3 both.
+  const contractCode = (tenants: readonly Tenant[], year: number): number => {
+    const counted = tenants.filter((t) => t.status !== 'closed_unknown');
+    return (counted.some((t) => t.start === year) ? 1 : 0) + (counted.some((t) => t.end === year) ? 2 : 0);
+  };
+  const badgeCode = (tenants: readonly Tenant[], year: number): number => {
+    const { active } = splitTenantsByYear(tenants, year);
+    return (active.some((a) => a.isNew) ? 1 : 0) + (active.some((a) => a.isClosed) ? 2 : 0);
+  };
+
+  const sets: Record<string, Tenant[]> = {
+    'one open tenant': [tenant({ status: 'open', start: 2018 })],
+    'open and closed in sequence': [
+      tenant({ status: 'closed', start: 2014, end: 2017 }),
+      tenant({ status: 'open', start: 2017 }),
+    ],
+    'same-year start and end': [tenant({ status: 'closed', start: 2020, end: 2020 })],
+    'unknown dates and administrative closes': [
+      tenant({ status: 'closed_unknown', start: 2019, end: null }),
+      tenant({ status: 'open', start: null }),
+      tenant({ status: 'closed', start: null, end: 2021 }),
+    ],
+    'end earlier than start': [tenant({ status: 'closed', start: 2018, end: 2016 })],
+    'several tenants overlapping': [
+      tenant({ status: 'open', start: 2012 }),
+      tenant({ status: 'closed', start: 2015, end: 2022 }),
+      tenant({ status: 'closed', start: 2019, end: 2020 }),
+      tenant({ status: 'closed_unknown', start: 2016 }),
+    ],
+    none: [],
+  };
+
+  for (const [label, tenants] of Object.entries(sets)) {
+    it(`${label}: the code from the tenants equals the code the badges show, every year`, () => {
+      for (let year = 2010; year <= 2030; year += 1) {
+        expect(badgeCode(tenants, year), `${label}, ${year}`).toBe(contractCode(tenants, year));
+      }
+    });
+  }
+
+  it('a colored building always has a badged row in the active list', () => {
+    for (const tenants of Object.values(sets)) {
+      for (let year = 2010; year <= 2030; year += 1) {
+        const { active } = splitTenantsByYear(tenants, year);
+        if (contractCode(tenants, year) > 0) expect(active.some((a) => a.isNew || a.isClosed)).toBe(true);
+      }
+    }
   });
 });

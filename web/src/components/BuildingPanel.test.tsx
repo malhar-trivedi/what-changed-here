@@ -14,90 +14,331 @@ const tenant = (overrides: Partial<Tenant>): Tenant => ({
   ...overrides,
 });
 
+/** Open and registered since 2010: active in every year from 2011, with no badge. */
+const steady = (name: string, overrides: Partial<Tenant> = {}) => tenant({ name, start: 2010, ...overrides });
+/** Not active in 2020: it starts later. */
+const later = (name: string, overrides: Partial<Tenant> = {}) => tenant({ name, start: 2024, ...overrides });
+
+const renderPanel = (tenants: Tenant[], year = 2020, onClose: () => void = () => {}) =>
+  render(<BuildingPanel tenants={tenants} year={year} onClose={onClose} />);
+
 const rows = () => screen.getAllByRole('listitem');
+const activeRows = () => within(screen.getByTestId('active-list')).getAllByRole('listitem');
+const nameOf = (row: HTMLElement) => within(row).getByTestId('tenant-name').textContent;
+const activeNames = () => activeRows().map((row) => nameOf(row));
+const toggle = () => screen.getByRole('button', { name: /other record/ });
 
 describe('BuildingPanel', () => {
   it('shows the address of the first tenant that has one', () => {
-    const tenants = [
-      tenant({ name: 'A', address: '' }),
-      tenant({ name: 'B', address: '2534 MISSION ST San Francisco CA 94110' }),
-    ];
-    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
+    renderPanel([tenant({ name: 'A', address: '' }), tenant({ name: 'B', address: '2534 MISSION ST San Francisco CA 94110' })]);
     expect(screen.getByRole('heading', { name: '2534 MISSION ST San Francisco CA 94110' })).toBeInTheDocument();
   });
 
   it('omits the address when no tenant has one', () => {
-    render(<BuildingPanel tenants={[tenant({ address: '' })]} onClose={() => {}} />);
+    renderPanel([tenant({ address: '' })]);
     expect(screen.queryByRole('heading')).not.toBeInTheDocument();
-  });
-
-  it('shows the number of tenants', () => {
-    const tenants = [tenant({ name: 'A' }), tenant({ name: 'B' }), tenant({ name: 'C' })];
-    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
-    expect(screen.getByText('3 tenants')).toBeInTheDocument();
-  });
-
-  it('uses the singular for one tenant', () => {
-    render(<BuildingPanel tenants={[tenant({ name: 'A' })]} onClose={() => {}} />);
-    expect(screen.getByText('1 tenant')).toBeInTheDocument();
-  });
-
-  it('lists the tenants in the order given', () => {
-    const tenants = [tenant({ name: 'Zeta' }), tenant({ name: 'Alpha' }), tenant({ name: 'Mid' })];
-    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
-    const names = rows().map((row) => within(row).getByTestId('tenant-name').textContent);
-    expect(names).toEqual(['Zeta', 'Alpha', 'Mid']);
-  });
-
-  it('shows the name, then one muted line with the type and the years', () => {
-    const tenants = [
-      tenant({ name: 'Foreign Cinema', start: 1998, status: 'open', type: 'Restaurant' }),
-      tenant({ name: 'Old Shop', start: 2014, end: 2019, status: 'closed', type: 'Retail trade' }),
-    ];
-    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
-    const [first, second] = rows() as [HTMLElement, HTMLElement];
-    expect(within(first).getByTestId('tenant-name')).toHaveTextContent(/^Foreign Cinema$/);
-    expect(within(first).getByTestId('tenant-detail')).toHaveTextContent(/^Restaurant · registered since 1998$/);
-    expect(within(second).getByTestId('tenant-name')).toHaveTextContent(/^Old Shop$/);
-    expect(within(second).getByTestId('tenant-detail')).toHaveTextContent(/^Retail trade · 2014 to 2019$/);
-  });
-
-  it('puts the name above the detail line', () => {
-    render(<BuildingPanel tenants={[tenant({ name: 'A', type: 'Cafe', start: 2015 })]} onClose={() => {}} />);
-    const row = rows()[0] as HTMLElement;
-    const name = within(row).getByTestId('tenant-name');
-    const detail = within(row).getByTestId('tenant-detail');
-    expect(name.compareDocumentPosition(detail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it('shows just the years when the type is null', () => {
-    const tenants = [tenant({ name: 'Anon', start: null, status: 'open', type: null })];
-    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
-    expect(within(rows()[0] as HTMLElement).getByTestId('tenant-detail')).toHaveTextContent(
-      /^registered, year unknown$/,
-    );
-  });
-
-  it('shows the type, not the raw category', () => {
-    const tenants = [tenant({ name: 'Foreign Cinema', start: 1998, category: 'restaurant', type: 'Dining' })];
-    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
-    const row = rows()[0] as HTMLElement;
-    expect(row).toHaveTextContent('Dining · registered since 1998');
-    expect(row).not.toHaveTextContent('restaurant');
-    expect(within(row).queryByTestId('tenant-category')).not.toBeInTheDocument();
-  });
-
-  it('renders every tenant of a large building', () => {
-    const tenants = Array.from({ length: 559 }, (_, i) => tenant({ name: `Tenant ${i}` }));
-    render(<BuildingPanel tenants={tenants} onClose={() => {}} />);
-    expect(rows()).toHaveLength(559);
-    expect(screen.getByText('559 tenants')).toBeInTheDocument();
   });
 
   it('calls onClose from the close button', () => {
     const onClose = vi.fn();
-    render(<BuildingPanel tenants={[tenant({})]} onClose={onClose} />);
+    renderPanel([tenant({})], 2020, onClose);
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  describe('count line', () => {
+    it('says how many tenants were active in the year and how many there are in all', () => {
+      renderPanel([steady('A'), steady('B'), later('C')]);
+      expect(screen.getByText('2 active in 2020 · 3 in all')).toHaveClass('tenant-count');
+    });
+
+    it('uses the selected year', () => {
+      renderPanel([steady('A'), later('B')], 2025);
+      expect(screen.getByText('2 active in 2025 · 2 in all')).toBeInTheDocument();
+    });
+
+    it('replaces the old tenants line', () => {
+      renderPanel([steady('A'), steady('B'), steady('C')]);
+      expect(screen.queryByText('3 tenants')).not.toBeInTheDocument();
+      expect(screen.getByText('3 active in 2020 · 3 in all')).toBeInTheDocument();
+    });
+
+    it('counts a badged tenant as active', () => {
+      renderPanel([tenant({ name: 'A', start: 2020 }), later('B')]);
+      expect(screen.getByText('1 active in 2020 · 2 in all')).toBeInTheDocument();
+    });
+  });
+
+  describe('main list', () => {
+    it('lists only the tenants active in the year', () => {
+      renderPanel([steady('Here'), later('Future'), tenant({ name: 'Gone', status: 'closed', start: 2012, end: 2015 })]);
+      expect(activeNames()).toEqual(['Here']);
+    });
+
+    it('keeps the order of the file when no row is badged', () => {
+      renderPanel([steady('Zeta'), steady('Alpha'), steady('Mid')]);
+      expect(activeNames()).toEqual(['Zeta', 'Alpha', 'Mid']);
+    });
+
+    it('puts badged rows first, then the rest, each part in file order', () => {
+      renderPanel([
+        steady('Steady 1'),
+        tenant({ name: 'New 1', start: 2020 }),
+        steady('Steady 2'),
+        tenant({ name: 'Closed 1', status: 'closed', start: 2012, end: 2020 }),
+        steady('Steady 3'),
+        tenant({ name: 'New 2', start: 2020 }),
+      ]);
+      expect(activeNames()).toEqual(['New 1', 'Closed 1', 'New 2', 'Steady 1', 'Steady 2', 'Steady 3']);
+    });
+
+    it('shows the name, then one muted line with the type and the years', () => {
+      renderPanel([
+        tenant({ name: 'Foreign Cinema', start: 1998, status: 'open', type: 'Restaurant' }),
+        tenant({ name: 'Old Shop', start: 2014, end: 2022, status: 'closed', type: 'Retail trade' }),
+      ]);
+      const [first, second] = activeRows() as [HTMLElement, HTMLElement];
+      expect(within(first).getByTestId('tenant-name')).toHaveTextContent(/^Foreign Cinema$/);
+      expect(within(first).getByTestId('tenant-detail')).toHaveTextContent(/^Restaurant · registered since 1998$/);
+      expect(within(second).getByTestId('tenant-name')).toHaveTextContent(/^Old Shop$/);
+      expect(within(second).getByTestId('tenant-detail')).toHaveTextContent(/^Retail trade · 2014 to 2022$/);
+    });
+
+    it('puts the name above the detail line', () => {
+      renderPanel([tenant({ name: 'A', type: 'Cafe', start: 2015 })]);
+      const row = rows()[0] as HTMLElement;
+      const name = within(row).getByTestId('tenant-name');
+      const detail = within(row).getByTestId('tenant-detail');
+      expect(name.compareDocumentPosition(detail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('shows just the years when the type is null', () => {
+      renderPanel([tenant({ name: 'Anon', start: 2010, status: 'open', type: null })]);
+      expect(within(rows()[0] as HTMLElement).getByTestId('tenant-detail')).toHaveTextContent(
+        /^registered since 2010$/,
+      );
+    });
+
+    it('shows the type, not the raw category', () => {
+      renderPanel([tenant({ name: 'Foreign Cinema', start: 1998, category: 'restaurant', type: 'Dining' })]);
+      const row = rows()[0] as HTMLElement;
+      expect(row).toHaveTextContent('Dining · registered since 1998');
+      expect(row).not.toHaveTextContent('restaurant');
+      expect(within(row).queryByTestId('tenant-category')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('badges', () => {
+    it('shows New after the name, on the same line, in a tenant that starts in the year', () => {
+      renderPanel([tenant({ name: 'Newcomer', start: 2020 })]);
+      const row = rows()[0] as HTMLElement;
+      const badge = within(row).getByTestId('badge-new');
+      expect(badge).toHaveTextContent(/^New$/);
+      expect(badge).toHaveClass('badge', 'badge-new');
+      expect(badge.tagName).toBe('SPAN');
+      const name = within(row).getByTestId('tenant-name');
+      expect(name).toHaveTextContent(/^Newcomer$/);
+      expect(name.parentElement).toBe(badge.parentElement);
+      expect(name.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(row).queryByTestId('badge-closed')).not.toBeInTheDocument();
+    });
+
+    it('shows Closed after the name in a tenant that ends in the year', () => {
+      renderPanel([tenant({ name: 'Leaver', status: 'closed', start: 2012, end: 2020 })]);
+      const row = rows()[0] as HTMLElement;
+      const badge = within(row).getByTestId('badge-closed');
+      expect(badge).toHaveTextContent(/^Closed$/);
+      expect(badge).toHaveClass('badge', 'badge-closed');
+      expect(badge.tagName).toBe('SPAN');
+      expect(within(row).getByTestId('tenant-name').compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(row).queryByTestId('badge-new')).not.toBeInTheDocument();
+    });
+
+    it('shows both badges, New first, when the tenant starts and ends in the year', () => {
+      renderPanel([tenant({ name: 'Pop-up', status: 'closed', start: 2020, end: 2020 })]);
+      const row = rows()[0] as HTMLElement;
+      const added = within(row).getByTestId('badge-new');
+      const closed = within(row).getByTestId('badge-closed');
+      expect(added.compareDocumentPosition(closed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(added.parentElement).toBe(closed.parentElement);
+    });
+
+    it('shows no badge on tenants that were simply there', () => {
+      renderPanel([steady('Steady')]);
+      expect(screen.queryByTestId('badge-new')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('badge-closed')).not.toBeInTheDocument();
+    });
+
+    it('shows a tenant with an unknown start only in its end year, with Closed', () => {
+      const tenants = [tenant({ name: 'No start', status: 'closed', start: null, end: 2019 })];
+      const { rerender } = renderPanel(tenants, 2019);
+      expect(activeNames()).toEqual(['No start']);
+      expect(within(activeRows()[0] as HTMLElement).getByTestId('badge-closed')).toBeInTheDocument();
+      rerender(<BuildingPanel tenants={tenants} year={2018} onClose={() => {}} />);
+      expect(screen.getByText('Nothing registered here in 2018.')).toBeInTheDocument();
+    });
+
+    it('leaves administratively closed tenants out of the main list, with no badge', () => {
+      renderPanel([tenant({ name: 'Admin', status: 'closed_unknown', start: 2020 })]);
+      expect(screen.queryByTestId('active-list')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('badge-new')).not.toBeInTheDocument();
+      expect(screen.getByText('0 active in 2020 · 1 in all')).toBeInTheDocument();
+    });
+  });
+
+  describe('nothing active', () => {
+    it('says so in place of the main list', () => {
+      renderPanel([later('Future')]);
+      expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+      expect(screen.queryByTestId('active-list')).not.toBeInTheDocument();
+      expect(screen.getByText('0 active in 2020 · 1 in all')).toBeInTheDocument();
+    });
+
+    it('does not say so when someone was active', () => {
+      renderPanel([steady('Here')]);
+      expect(screen.queryByText(/Nothing registered here/)).not.toBeInTheDocument();
+    });
+
+    it('still offers the other records', () => {
+      renderPanel([later('Future')]);
+      expect(toggle()).toHaveTextContent('Show 1 other record');
+    });
+
+    it('shows the line, and no button, for a building with no tenants at all', () => {
+      renderPanel([]);
+      expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
+      expect(screen.getByText('0 active in 2020 · 0 in all')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /other record/ })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('other records', () => {
+    const tenants = [
+      later('Future'),
+      steady('Here'),
+      tenant({ name: 'Gone', status: 'closed', start: 2012, end: 2015 }),
+      tenant({ name: 'Admin', status: 'closed_unknown', start: 2011 }),
+    ];
+
+    it('offers no button when every tenant is active', () => {
+      renderPanel([steady('A'), steady('B')]);
+      expect(screen.queryByRole('button', { name: /other record/ })).not.toBeInTheDocument();
+    });
+
+    it('is collapsed by default, with a button that counts the records', () => {
+      renderPanel(tenants);
+      const button = toggle();
+      expect(button).toHaveTextContent(/^Show 3 other records$/);
+      expect(button).toHaveAttribute('type', 'button');
+      expect(button).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: /Not active in/ })).not.toBeInTheDocument();
+      expect(rows()).toHaveLength(1);
+    });
+
+    it('uses the singular for one record', () => {
+      renderPanel([steady('Here'), later('Future')]);
+      expect(toggle()).toHaveTextContent(/^Show 1 other record$/);
+    });
+
+    it('expands to a headed group in file order, with no badges, and says Hide', () => {
+      renderPanel(tenants);
+      fireEvent.click(toggle());
+      const button = screen.getByRole('button', { name: 'Hide other records' });
+      expect(button).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('heading', { name: 'Not active in 2020, or dates unclear' })).toBeInTheDocument();
+      const group = within(screen.getByTestId('other-list'));
+      expect(group.getAllByRole('listitem').map((row) => nameOf(row))).toEqual(['Future', 'Gone', 'Admin']);
+      expect(group.queryByTestId('badge-new')).not.toBeInTheDocument();
+      expect(group.queryByTestId('badge-closed')).not.toBeInTheDocument();
+      expect(within(group.getAllByRole('listitem')[0] as HTMLElement).getByTestId('tenant-detail')).toHaveTextContent(
+        /^registered since 2024$/,
+      );
+      expect(group.getAllByRole('listitem')[0]).toHaveClass('tenant-row-muted');
+    });
+
+    it('puts the group below the main list and keeps the main list as it was', () => {
+      renderPanel(tenants);
+      fireEvent.click(toggle());
+      const main = screen.getByTestId('active-list');
+      const group = screen.getByTestId('other-list');
+      expect(main.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(activeNames()).toEqual(['Here']);
+    });
+
+    it('collapses again on the second click', () => {
+      renderPanel(tenants);
+      fireEvent.click(toggle());
+      fireEvent.click(screen.getByRole('button', { name: 'Hide other records' }));
+      expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
+      expect(toggle()).toHaveTextContent(/^Show 3 other records$/);
+      expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it('says Hide other records even for a single record', () => {
+      renderPanel([steady('Here'), later('Future')]);
+      fireEvent.click(toggle());
+      expect(screen.getByRole('button', { name: 'Hide other records' })).toBeInTheDocument();
+    });
+
+    it('collapses when the year changes, with the new year in the label and heading', () => {
+      const { rerender } = renderPanel(tenants, 2020);
+      fireEvent.click(toggle());
+      expect(screen.getByTestId('other-list')).toBeInTheDocument();
+
+      rerender(<BuildingPanel tenants={tenants} year={2016} onClose={() => {}} />);
+      expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
+      expect(toggle()).toHaveAttribute('aria-expanded', 'false');
+      expect(toggle()).toHaveTextContent(/^Show 3 other records$/);
+
+      fireEvent.click(toggle());
+      expect(screen.getByRole('heading', { name: 'Not active in 2016, or dates unclear' })).toBeInTheDocument();
+    });
+
+    it('collapses when the building changes', () => {
+      const { rerender } = renderPanel(tenants, 2020);
+      fireEvent.click(toggle());
+      expect(screen.getByTestId('other-list')).toBeInTheDocument();
+
+      rerender(<BuildingPanel tenants={[steady('Elsewhere'), later('Not yet')]} year={2020} onClose={() => {}} />);
+      expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
+      expect(toggle()).toHaveTextContent(/^Show 1 other record$/);
+    });
+
+    it('stays expanded when the same building and year render again', () => {
+      const { rerender } = renderPanel(tenants, 2020);
+      fireEvent.click(toggle());
+      rerender(<BuildingPanel tenants={tenants} year={2020} onClose={() => {}} />);
+      expect(screen.getByTestId('other-list')).toBeInTheDocument();
+    });
+  });
+
+  describe('every tenant stays reachable', () => {
+    it('renders all of a large building across the two lists, with no cap', () => {
+      const tenants = Array.from({ length: 559 }, (_, i) =>
+        i % 2 === 0 ? steady(`Active ${i}`) : later(`Other ${i}`),
+      );
+      renderPanel(tenants);
+      expect(activeRows()).toHaveLength(280);
+      expect(screen.getByText('280 active in 2020 · 559 in all')).toBeInTheDocument();
+      expect(toggle()).toHaveTextContent('Show 279 other records');
+      fireEvent.click(toggle());
+      expect(within(screen.getByTestId('other-list')).getAllByRole('listitem')).toHaveLength(279);
+      expect(rows()).toHaveLength(559);
+    });
+
+    it('lists each tenant exactly once', () => {
+      const tenants = [
+        steady('A'),
+        later('B'),
+        tenant({ name: 'C', start: 2020 }),
+        tenant({ name: 'D', status: 'closed_unknown', start: null }),
+        tenant({ name: 'E', status: 'closed', start: null, end: 2020 }),
+        tenant({ name: 'F', start: null }),
+      ];
+      renderPanel(tenants);
+      fireEvent.click(toggle());
+      expect(rows().map((row) => nameOf(row)).sort()).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    });
   });
 });

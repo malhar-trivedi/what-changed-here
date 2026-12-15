@@ -5,6 +5,7 @@ import { Legend } from './components/Legend';
 import { MapView } from './components/MapView';
 import { YearSlider } from './components/YearSlider';
 import type { Bundle } from './data/load';
+import type { Tenant } from './data/types';
 import { useBundle } from './data/useBundle';
 import { initialYear } from './lib/years';
 
@@ -29,6 +30,8 @@ export default function App() {
   return <Loaded bundle={state.bundle} />;
 }
 
+const NO_TENANTS: readonly Tenant[] = [];
+
 function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) {
   const [year, setYear] = useState(() => initialYear(meta));
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -42,7 +45,8 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
         {selectedId !== null && (
           <BuildingPanel
             key={selectedId}
-            tenants={timelines[selectedId] ?? []}
+            tenants={timelines[selectedId] ?? NO_TENANTS}
+            year={year}
             onClose={() => setSelectedId(null)}
           />
         )}
