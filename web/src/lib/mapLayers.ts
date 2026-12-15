@@ -17,12 +17,15 @@ import {
   selectedOutlineFilter,
 } from './mapStyle';
 
-/** Buildings filled by the year's change code. */
-export const fillLayer = (year: number): FillLayerSpecification => ({
+/** Buildings filled by the year's change code (the storefront-only code when `storefrontOnly`). */
+export const fillLayer = (year: number, storefrontOnly = false): FillLayerSpecification => ({
   id: FILL_LAYER_ID,
   type: 'fill',
   source: SOURCE_ID,
-  paint: { 'fill-color': fillColorExpression(year), 'fill-opacity': fillOpacityExpression(year) },
+  paint: {
+    'fill-color': fillColorExpression(year, storefrontOnly),
+    'fill-opacity': fillOpacityExpression(year, storefrontOnly),
+  },
 });
 
 /** A thin dark line around the building under the mouse (nothing when none is hovered). */

@@ -1,4 +1,5 @@
 import type { Tenant } from '../data/types';
+import { placeWarning } from '../lib/storefront';
 import { isSurvivor, tenantDetailLine, tenantSpan } from '../lib/tenants';
 import { YearsTrack } from './YearsTrack';
 
@@ -17,7 +18,10 @@ type Props = {
   muted?: boolean;
 };
 
-/** One tenant: the name with its badges, the muted `<type> · <years>` line, and the years track. */
+/**
+ * One tenant: the name with its badges, the muted `<type> · <years>` line, a note when Overture lists the place as
+ * permanently closed, and the years track.
+ */
 export function TenantRow({ tenant, year, firstYear, lastYear, isNew = false, isClosed = false, muted = false }: Props) {
   const span = tenantSpan(tenant, firstYear, lastYear);
   return (
@@ -45,6 +49,11 @@ export function TenantRow({ tenant, year, firstYear, lastYear, isNew = false, is
       <span className="tenant-detail" data-testid="tenant-detail">
         {tenantDetailLine(tenant)}
       </span>
+      {placeWarning(tenant) && (
+        <span className="tenant-note" data-testid="tenant-note">
+          Overture lists this place as permanently closed.
+        </span>
+      )}
       {span && <YearsTrack span={span} year={year} firstYear={firstYear} lastYear={lastYear} />}
     </li>
   );

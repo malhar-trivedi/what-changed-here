@@ -1,4 +1,4 @@
-import { initialYear, yearProperty } from './years';
+import { initialYear, storefrontYearProperty, yearProperty } from './years';
 import type { Meta } from '../data/types';
 
 const meta = (first_year: number, last_year: number): Meta => ({
@@ -15,6 +15,13 @@ describe('yearProperty', () => {
   it('names the building property that holds the code for a year', () => {
     expect(yearProperty(2020)).toBe('y2020');
     expect(yearProperty(2014)).toBe('y2014');
+  });
+});
+
+describe('storefrontYearProperty', () => {
+  it('names the building property that holds the storefront-only code for a year', () => {
+    expect(storefrontYearProperty(2020)).toBe('s2020');
+    expect(storefrontYearProperty(2014)).toBe('s2014');
   });
 });
 
