@@ -1,0 +1,82 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { writeSampleBundle } from '../../scripts/make-sample-data.mjs';
+import { contractViolations } from '../test/bundleContract';
+import type { BuildingCollection, Meta, Timelines } from './types';
+
+// What the sample generator promises. These checks are about the SAMPLE content, so they run on
+// output the generator writes into a temp dir, never on web/public/data (which the real bundle replaces).
+
+const tempDirs: string[] = [];
+function generate(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'wch-sample-'));
+  tempDirs.push(dir);
+  writeSampleBundle(dir);
+  return dir;
+}
+const read = (dir: string, file: string): string => readFileSync(join(dir, file), 'utf8');
+
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+const dir = generate();
+const meta = JSON.parse(read(dir, 'meta.json')) as Meta;
+const buildings = JSON.parse(read(dir, 'buildings.geojson')) as BuildingCollection;
+const timelines = JSON.parse(read(dir, 'timelines.json')) as Timelines;
+const features = buildings.features;
+const years = Array.from({ length: meta.last_year - meta.first_year + 1 }, (_, i) => meta.first_year + i);
+
+describe('sample data generator', () => {
+  it('writes a bundle that follows the contract', () => {
+    expect(contractViolations({ meta, buildings, timelines }).slice(0, 20)).toEqual([]);
+  });
+
+  it('is deterministic', () => {
+    const again = generate();
+    for (const file of ['meta.json', 'buildings.geojson', 'timelines.json']) {
+      expect(read(again, file)).toBe(read(dir, file));
+    }
+  });
+
+  it('covers 2014 to 2026', () => {
+    expect([meta.first_year, meta.last_year]).toEqual([2014, 2026]);
+  });
+
+  it('has at least 15 buildings, all near the Mission center', () => {
+    expect(features.length).toBeGreaterThanOrEqual(15);
+    for (const feature of features) {
+      const { geometry } = feature;
+      const ring = geometry.type === 'Polygon' ? geometry.coordinates[0] : geometry.coordinates[0]?.[0];
+      const [lon, lat] = ring?.[0] as [number, number];
+      expect(Math.abs(lon + 122.4148)).toBeLessThan(0.01);
+      expect(Math.abs(lat - 37.7599)).toBeLessThan(0.01);
+    }
+  });
+
+  it('includes a MultiPolygon building', () => {
+    expect(features.some((feature) => feature.geometry.type === 'MultiPolygon')).toBe(true);
+  });
+
+  it('shows all four year codes', () => {
+    const codes = new Set(features.flatMap(({ properties }) => years.map((year) => properties[`y${year}`])));
+    expect([...codes].sort()).toEqual([0, 1, 2, 3]);
+  });
+
+  it('has a building with 60 tenants of every status, with and without start and category', () => {
+    const big = Object.values(timelines).find((tenants) => tenants.length === 60);
+    expect(big).toBeDefined();
+    expect(new Set(big?.map((tenant) => tenant.status))).toEqual(new Set(['open', 'closed', 'closed_unknown']));
+    expect(big?.some((tenant) => tenant.start === null)).toBe(true);
+    expect(big?.some((tenant) => tenant.start !== null)).toBe(true);
+    expect(big?.some((tenant) => tenant.category === null)).toBe(true);
+    expect(big?.some((tenant) => tenant.category !== null)).toBe(true);
+  });
+
+  it('has tenants with a blank address, and a building where none has one', () => {
+    const lists = Object.values(timelines);
+    expect(lists.some((tenants) => tenants[0]?.address === '' && tenants.some((t) => t.address !== ''))).toBe(true);
+    expect(lists.some((tenants) => tenants.every((t) => t.address === ''))).toBe(true);
+  });
+});

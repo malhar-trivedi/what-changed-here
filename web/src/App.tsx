@@ -1,0 +1,54 @@
+import { useState } from 'react';
+import { BuildingPanel } from './components/BuildingPanel';
+import { Footer } from './components/Footer';
+import { MapView } from './components/MapView';
+import { YearSlider } from './components/YearSlider';
+import type { Bundle } from './data/load';
+import { useBundle } from './data/useBundle';
+import { initialYear } from './lib/years';
+
+export default function App() {
+  const state = useBundle();
+
+  if (state.status === 'loading') {
+    return (
+      <p className="screen-message" role="status">
+        Loading map data…
+      </p>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <div className="screen-message" role="alert">
+        <h1>What Changed Here</h1>
+        <p>{state.message}</p>
+      </div>
+    );
+  }
+  return <Loaded bundle={state.bundle} />;
+}
+
+function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) {
+  const [year, setYear] = useState(() => initialYear(meta));
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  return (
+    <div className="app">
+      <MapView buildings={buildings} year={year} selectedId={selectedId} onSelect={setSelectedId} />
+      <h1 className="app-title">What Changed Here</h1>
+      <div className="bottom-stack">
+        {selectedId !== null && (
+          <BuildingPanel
+            key={selectedId}
+            tenants={timelines[selectedId] ?? []}
+            onClose={() => setSelectedId(null)}
+          />
+        )}
+        <div className="bottom-bar">
+          <YearSlider year={year} min={meta.first_year} max={meta.last_year} onChange={setYear} />
+          <Footer registryAsOf={meta.registry_as_of} overtureRelease={meta.overture_release} />
+        </div>
+      </div>
+    </div>
+  );
+}

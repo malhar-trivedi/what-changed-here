@@ -1,0 +1,3 @@
+# The repo-wide .gitignore ignores data/ (the pipeline's inputs). Here data/ is source:
+# the bundle served from public/data and the loaders in src/data.
+!data/

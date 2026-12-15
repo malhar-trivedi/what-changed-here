@@ -1,0 +1,245 @@
+// Writes a small sample data bundle in the format of docs/bundle-contract.md.
+// It stands in for the real bundle while the app is built.
+//   node scripts/make-sample-data.mjs        writes to web/public/data/
+//   import { writeSampleBundle }             writes to any directory (the tests use a temp dir)
+// Deterministic: running it twice produces identical files. All names are made up.
+
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REGISTRY_AS_OF = '2026-12-14';
+const OVERTURE_RELEASE = '2026-11-18.0';
+const FIRST_YEAR = 2014;
+const LAST_YEAR = Number(REGISTRY_AS_OF.slice(0, 4));
+
+// --- Tenants -------------------------------------------------------------------------------
+
+// address: undefined uses the building address, '' means the registry had none.
+const open = (name, start, category = null, address) => ({ name, start, end: null, status: 'open', category, address });
+const closed = (name, start, end, category = null, address) => ({ name, start, end, status: 'closed', category, address });
+const adminClosed = (name, start, category = null, address) => ({ name, start, end: null, status: 'closed_unknown', category, address });
+
+// One entry per building, in the order the buildings are laid out below (24 buildings).
+// The comment on each line says which year codes it produces.
+const SMALL_BUILDINGS = [
+  // Valencia St, west side
+  [open('Marigold Cafe', 2015, 'cafe')], // 2015 arrival
+  [closed('Lumen Books', 2009, 2016, 'bookstore')], // 2016 departure
+  [closed('Quill Print', 2012, 2018, 'printing_services'), open('Fern Studio', 2018, 'yoga_studio')], // 2018 both
+  [open('Plum Bakery', 2021, 'bakery', ''), open('Anon Tailor', null, null)], // 2021 arrival; first address blank
+  [open('Iron Gym', 2005, 'gym'), closed('Pixel Repair', 2017, 2020, 'electronics')], // 2017 arrival, 2020 departure
+  [open('Harbor Dental', 1999, 'dentist'), adminClosed('Opal Nails', 2013, 'beauty_salon')], // never a change
+  // Valencia St, east side
+  [open('Saffron Kitchen', 2014, 'restaurant'), closed('Moss Florist', 2014, 2016, 'florist')], // 2014 arrival, 2016 departure
+  [open('Tide Tea', 2022, 'cafe'), closed('Kite Games', 2022, 2024, 'toy_store'), open('Lark Records', 2024, 'music_store')], // 2022 arrival, 2024 both
+  [open('Nimbus Cleaners', null), closed('Ember Pizza', 2019, 2019, 'restaurant')], // 2019 both (one tenant)
+  [open('Quiet Co.', 2020, null, '')], // 2020 arrival; no address at all
+  [closed('Juniper Salon', 2016, 2023, 'beauty_salon'), open('Sol Juice', 2023, 'juice_bar')], // 2016 arrival, 2023 both
+  [open('Granite Bank', 1985, 'bank')], // never a change
+  // Mission St, west side
+  [open('Cobalt Cafe', 2018, 'cafe'), open('Birch Optical', 2018, 'optician'), closed('Dune Dojo', 2020, 2021, 'martial_arts_club')], // 2018, 2020 arrivals, 2021 departure
+  [closed('Atlas Maps', 2010, 2019, 'bookstore')], // 2019 departure
+  'BIG', // 60 tenants, every status
+  [open('Willow Vintage', 2023, 'used_clothing_store'), closed('Cedar Cycle', 2011, 2023, 'bicycle_shop')], // 2023 both
+  [adminClosed('Opal Spa', 2018)], // never a change (administratively closed)
+  [open('Birdsong Bistro', 2025, 'restaurant'), open('Ripple Tea', 2026, 'cafe')], // 2025 and 2026 arrivals
+  // Mission St, east side
+  [open('Corner Deli', 1995, 'grocery_store'), closed('Zephyr Vapes', 2016, 2019, 'tobacco_shop')], // 2016 arrival, 2019 departure
+  [open('Halo Hair', 2014, 'beauty_salon')], // 2014 arrival
+  [closed('Brick Oven', 2013, 2026, 'pizza_restaurant')], // 2026 departure; building is a MultiPolygon
+  [open('Echo Audio', 2019, 'electronics'), closed('Rune Arcade', 2019, 2022, 'arcade'), open('Loom Fabrics', 2022, 'fabric_store')], // 2019 arrival, 2022 both
+  [open('Quartz Pharmacy', null, 'pharmacy'), closed('Tern Travel', null, 2018, 'travel_agency')], // 2018 departure, null starts
+  [open('Vireo Bikes', 2020, 'bicycle_shop'), open('Wren Wine', 2020, 'wine_bar')], // 2020 arrival
+];
+
+const CATEGORIES = ['restaurant', 'cafe', 'clothing_store', 'beauty_salon', 'bar', 'grocery_store'];
+
+/** 60 tenants cycling through every status, with and without a start year and a category. */
+function bigBuildingTenants() {
+  return Array.from({ length: 60 }, (_, i) => {
+    const name = `Unit ${String(i + 1).padStart(2, '0')} ${['Shoes', 'Tacos', 'Print', 'Salon', 'Tea', 'Games'][i % 6]}`;
+    const category = i % 3 === 0 ? null : CATEGORIES[i % CATEGORIES.length];
+    const start = 1995 + ((i * 5) % 28);
+    switch (i % 6) {
+      case 0:
+        return open(name, start, category);
+      case 1:
+        return closed(name, start, Math.min(LAST_YEAR, start + 1 + (i % 6)), category);
+      case 2:
+        return adminClosed(name, start, category);
+      case 3:
+        return open(name, null, category);
+      case 4:
+        return adminClosed(name, null, category);
+      default:
+        return closed(name, null, FIRST_YEAR + (i % 13), category);
+    }
+  });
+}
+
+// Contract order: start ascending with null last, then name case-insensitively.
+function sortTenants(tenants) {
+  return tenants
+    .map((tenant, index) => ({ tenant, index }))
+    .sort(
+      (a, b) =>
+        (a.tenant.start ?? Infinity) - (b.tenant.start ?? Infinity) ||
+        a.tenant.name.toLowerCase().localeCompare(b.tenant.name.toLowerCase()) ||
+        a.index - b.index,
+    )
+    .map(({ tenant }) => tenant);
+}
+
+// Year code: 1 arrivals only, 2 departures only, 3 both. Administratively closed rows never count.
+function yearCode(tenants, year) {
+  const counted = tenants.filter((tenant) => tenant.status !== 'closed_unknown');
+  const arrival = counted.some((tenant) => tenant.start === year);
+  const departure = counted.some((tenant) => tenant.end === year);
+  return (arrival ? 1 : 0) + (departure ? 2 : 0);
+}
+
+// --- Geometry ------------------------------------------------------------------------------
+
+// Real intersections of Valencia St and Mission St with 18th to 21st St (lon, lat), north to south.
+// The sample buildings sit on the three blocks between them, so they land on real streets.
+const STREETS = [
+  {
+    name: 'VALENCIA ST',
+    firstNumber: 800,
+    corners: [[-122.421597, 37.761698], [-122.42144, 37.760101], [-122.421283, 37.758503], [-122.421126, 37.756906]],
+  },
+  {
+    name: 'MISSION ST',
+    firstNumber: 2200,
+    corners: [[-122.419383, 37.761839], [-122.41923, 37.760244], [-122.419077, 37.758637], [-122.418924, 37.75704]],
+  },
+];
+const BUILDING_LENGTH_M = 60; // along the street
+const BUILDING_DEPTH_M = 26; // away from the street
+const SETBACK_M = 11; // from the street centerline to the building face
+const GAP_M = 8; // between the two buildings of a block side
+const MULTIPOLYGON_INDEX = 20;
+
+const M_PER_DEG_LAT = 110574;
+const metersPerDegLon = (lat) => 111320 * Math.cos((lat * Math.PI) / 180);
+const round6 = (value) => Number(value.toFixed(6));
+
+/** Footprint of a rectangle, in meters along (t) and across (d) the block, as a closed lon/lat ring. */
+function footprint(block, side, [t0, t1], [d0, d1]) {
+  const { origin, along, across } = block;
+  const lonPerM = 1 / metersPerDegLon(origin[1]);
+  const at = (t, d) => {
+    const x = along[0] * t + across[0] * side * d;
+    const y = along[1] * t + across[1] * side * d;
+    return [round6(origin[0] + x * lonPerM), round6(origin[1] + y / M_PER_DEG_LAT)];
+  };
+  const ring = [at(t0, d0), at(t1, d0), at(t1, d1), at(t0, d1)];
+  return [[...ring, ring[0]]];
+}
+
+/** A block between two consecutive corners: its origin, length and unit vectors in meters (x east, y north). */
+function makeBlock(from, to) {
+  const x = (to[0] - from[0]) * metersPerDegLon(from[1]);
+  const y = (to[1] - from[1]) * M_PER_DEG_LAT;
+  const length = Math.hypot(x, y);
+  const along = [x / length, y / length];
+  return { origin: from, length, along, across: [-along[1], along[0]] };
+}
+
+/** Footprints and street addresses, ordered like SMALL_BUILDINGS: per street, west side then east side. */
+function layout() {
+  const places = [];
+  for (const street of STREETS) {
+    for (const side of [-1, 1]) {
+      street.corners.slice(0, -1).forEach((corner, blockIndex) => {
+        const block = makeBlock(corner, street.corners[blockIndex + 1]);
+        const margin = (block.length - (2 * BUILDING_LENGTH_M + GAP_M)) / 2;
+        for (const slot of [0, 1]) {
+          const t0 = margin + slot * (BUILDING_LENGTH_M + GAP_M);
+          const t1 = t0 + BUILDING_LENGTH_M;
+          const depth = [SETBACK_M, SETBACK_M + BUILDING_DEPTH_M];
+          const index = places.length;
+          const geometry =
+            index === MULTIPOLYGON_INDEX
+              ? {
+                  type: 'MultiPolygon',
+                  coordinates: [
+                    footprint(block, side, [t0, t0 + 0.45 * BUILDING_LENGTH_M], depth),
+                    footprint(block, side, [t0 + 0.55 * BUILDING_LENGTH_M, t1], depth),
+                  ],
+                }
+              : { type: 'Polygon', coordinates: footprint(block, side, [t0, t1], depth) };
+          const number = street.firstNumber + blockIndex * 100 + slot * 20 + (side === 1 ? 1 : 0);
+          places.push({ geometry, address: `${number} ${street.name} San Francisco CA 94110` });
+        }
+      });
+    }
+  }
+  return places;
+}
+
+// --- Bundle --------------------------------------------------------------------------------
+
+// A UUID-shaped id derived from the index, so ids look like Overture GERS ids but stay deterministic.
+function buildingId(index) {
+  const hex = createHash('sha256').update(`sample-building-${index}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+function buildSampleBundle() {
+  const places = layout();
+  if (places.length !== SMALL_BUILDINGS.length) throw new Error('layout and tenant lists differ in length');
+  const years = Array.from({ length: LAST_YEAR - FIRST_YEAR + 1 }, (_, i) => FIRST_YEAR + i);
+
+  const entries = places.map((place, index) => {
+    const specs = SMALL_BUILDINGS[index] === 'BIG' ? bigBuildingTenants() : SMALL_BUILDINGS[index];
+    const tenants = sortTenants(
+      specs.map(({ name, start, end, status, category, address }) => ({
+        name,
+        address: address ?? place.address,
+        start,
+        end,
+        status,
+        category,
+        place: null,
+      })),
+    );
+    const properties = { id: buildingId(index), n: tenants.length };
+    for (const year of years) properties[`y${year}`] = yearCode(tenants, year);
+    return { feature: { type: 'Feature', properties, geometry: place.geometry }, tenants };
+  });
+  entries.sort((a, b) => (a.feature.properties.id < b.feature.properties.id ? -1 : 1));
+
+  const timelines = Object.fromEntries(entries.map(({ feature, tenants }) => [feature.properties.id, tenants]));
+  const meta = {
+    area: 'mission',
+    registry_as_of: REGISTRY_AS_OF,
+    overture_release: OVERTURE_RELEASE,
+    first_year: FIRST_YEAR,
+    last_year: LAST_YEAR,
+    building_count: entries.length,
+    tenant_count: entries.reduce((sum, { tenants }) => sum + tenants.length, 0),
+  };
+  const buildings = { type: 'FeatureCollection', features: entries.map(({ feature }) => feature) };
+  return { meta, buildings, timelines };
+}
+
+/** Writes meta.json, buildings.geojson and timelines.json into `outDir` (created if needed). */
+export function writeSampleBundle(outDir) {
+  const { meta, buildings, timelines } = buildSampleBundle();
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
+  writeFileSync(join(outDir, 'buildings.geojson'), `${JSON.stringify(buildings)}\n`);
+  writeFileSync(join(outDir, 'timelines.json'), `${JSON.stringify(timelines)}\n`);
+  return meta;
+}
+
+// Run directly (not imported): write the default location, web/public/data.
+const thisFile = fileURLToPath(import.meta.url);
+if (process.argv[1] && resolve(process.argv[1]) === thisFile) {
+  const outDir = join(dirname(thisFile), '..', 'public', 'data');
+  const meta = writeSampleBundle(outDir);
+  console.log(`Wrote ${meta.building_count} buildings and ${meta.tenant_count} tenants to ${outDir}`);
+}
