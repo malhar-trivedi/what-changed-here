@@ -114,3 +114,25 @@ def test_la_taqueria_at_2889_mission_st(real):
             for t in tenants_matching(timelines[bid], "La Taqueria"))
         for bid in buildings_with_address(timelines, "2889 Mission St")
     )
+
+
+def test_every_tenant_has_a_type_key_holding_a_label_or_null(real):
+    tenants = [t for timeline in real["timelines"].values() for t in timeline]
+    assert all("type" in t for t in tenants)
+    assert all(t["type"] is None or (isinstance(t["type"], str) and t["type"]) for t in tenants)
+    # a label, never a raw code
+    assert not any(t["type"] and re.fullmatch(r"[\d\s.]+", t["type"]) for t in tenants)
+
+
+def test_about_four_in_ten_tenants_have_a_type(real):
+    tenants = [t for timeline in real["timelines"].values() for t in timeline]
+    share = sum(t["type"] is not None for t in tenants) / len(tenants)
+    assert 0.35 <= share <= 0.45, share                  # measured: roughly 39%
+
+
+def test_foreign_cinema_at_2534_mission_st_has_a_type(real):
+    timelines = real["timelines"]
+    cinemas = [t for bid in buildings_with_address(timelines, "2534 Mission St")
+               for t in tenants_matching(timelines[bid], "Foreign Cinema")]
+    assert cinemas
+    assert all(t["type"] for t in cinemas)

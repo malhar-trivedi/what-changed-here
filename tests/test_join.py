@@ -228,3 +228,125 @@ def test_the_as_of_date_is_a_parameter_not_the_current_date(tmp_path):
     late = tenants_by_id(join_one(tmp_path / "late", registry, as_of=date(2025, 1, 1)))["r1"]
     assert (early["start_year"], early["status"], early["end_year"]) == (2023, "open", None)
     assert (late["start_year"], late["status"], late["end_year"]) == (2023, "closed", 2024)
+
+
+# ---- type (docs/bundle-contract.md, "Type") ---------------------------------------------------
+
+# The NAICS sector table of the contract, copied here so the SQL is checked against the document
+# and not against itself.
+NAICS_SECTORS = {
+    "11": "Agriculture, forestry and fishing", "21": "Mining and oil and gas", "22": "Utilities",
+    "23": "Construction", "31": "Manufacturing", "32": "Manufacturing", "33": "Manufacturing",
+    "42": "Wholesale trade", "44": "Retail trade", "45": "Retail trade",
+    "48": "Transportation and warehousing", "49": "Transportation and warehousing",
+    "51": "Information", "52": "Finance and insurance", "53": "Real estate and rental",
+    "54": "Professional, scientific and technical services", "55": "Management of companies",
+    "56": "Administrative and support services", "61": "Educational services",
+    "62": "Health care and social assistance", "71": "Arts, entertainment and recreation",
+    "72": "Accommodation and food services", "81": "Other services", "92": "Public administration",
+}
+
+# Three registry rows are linked to an Overture place (their dba matches the place name, and the
+# three names are far apart so no row links to another row's place); every other row is unlinked.
+LINKED = {
+    "Foreign Cinema": ("restaurant", "cat_wins_over_license_and_naics"),
+    "Laszlo": ("personal_or_beauty_service", "cat_humanized"),
+    "Tartine Bakery": (None, "place_without_category_falls_to_license"),
+}
+
+# (uniqueid, dba, place category, lic_code_description, naics, expected type)
+TYPE_CASES = [
+    # 1. Overture category: humanized, wins over the license and NAICS
+    ("cat_wins_over_license_and_naics", "Foreign Cinema", "restaurant",
+     "RESTAURANT - UNDER 1,000 SQFT", "722511", "Restaurant"),
+    ("cat_humanized", "Laszlo", "personal_or_beauty_service", "MASSAGE ESTABLISHMENT", "812199",
+     "Personal or beauty service"),
+    # 2. license description, sentence-cased
+    ("place_without_category_falls_to_license", "Tartine Bakery", None,
+     "TATTOO, BODY PIERCING, PRACTITIONER", "722511", "Tattoo, body piercing, practitioner"),
+    ("lic_upper", "Row 01", None, "RESTAURANT - UNDER 1,000 SQFT", "541511",
+     "Restaurant - under 1,000 sqft"),
+    ("lic_mixed_case", "Row 02", None, "Bar & Tavern", None, "Bar & tavern"),
+    ("lic_padded", "Row 03", None, "  MASSAGE ESTABLISHMENT  ", None, "Massage establishment"),
+    # license Multiple (any case) or blank is skipped: NAICS next, then null
+    ("lic_multiple", "Row 04", None, "Multiple", "722511", "Accommodation and food services"),
+    ("lic_multiple_upper", "Row 05", None, "MULTIPLE", "722511", "Accommodation and food services"),
+    ("lic_multiple_lower", "Row 06", None, "multiple", "541511",
+     "Professional, scientific and technical services"),
+    ("lic_multiple_padded", "Row 07", None, " Multiple ", "4445", "Retail trade"),
+    ("lic_multiple_no_naics", "Row 08", None, "Multiple", None, None),
+    ("lic_blank", "Row 09", None, "", "722511", "Accommodation and food services"),
+    ("lic_spaces", "Row 10", None, "   ", "722511", "Accommodation and food services"),
+    ("lic_null", "Row 11", None, None, "722511", "Accommodation and food services"),
+    ("lic_blank_no_naics", "Row 12", None, "", None, None),
+    # 3. NAICS sector: 6 digits, 2 digits, 3 and 4 digits, 44 and 45
+    ("naics_6_digits", "Row 13", None, None, "722511", "Accommodation and food services"),
+    ("naics_2_digits", "Row 14", None, None, "54", "Professional, scientific and technical services"),
+    ("naics_3_digits", "Row 15", None, None, "445", "Retail trade"),
+    ("naics_4_digits", "Row 16", None, None, "5400", "Professional, scientific and technical services"),
+    ("naics_44", "Row 17", None, None, "441110", "Retail trade"),
+    ("naics_45", "Row 18", None, None, "453998", "Retail trade"),
+    ("naics_padded", "Row 19", None, None, " 54 ", "Professional, scientific and technical services"),
+    # invalid NAICS gives null
+    ("naics_n_a", "Row 20", None, None, "n/a", None),
+    ("naics_04", "Row 21", None, None, "04", None),
+    ("naics_00", "Row 22", None, None, "00", None),
+    ("naics_letters", "Row 23", None, None, "abc", None),
+    ("naics_one_digit", "Row 24", None, None, "7", None),
+    ("naics_not_a_sector", "Row 25", None, None, "12", None),
+    ("naics_not_a_sector_6", "Row 26", None, None, "999999", None),
+    ("naics_four_digits_not_a_sector", "Row 27", None, None, "1521", None),
+    ("naics_letter_inside", "Row 28", None, None, "72a511", None),
+    ("naics_decimal", "Row 29", None, None, "54.0", None),
+    ("naics_inner_space", "Row 30", None, None, "5 4", None),
+    ("naics_blank", "Row 31", None, None, "", None),
+    # nothing available
+    ("nothing", "Row 32", None, None, None, None),
+]
+# one row per sector code, to check the whole table (and that 31, 32, 33 and 48, 49 share a name)
+TYPE_CASES += [
+    (f"sector_{code}", f"Row {40 + i}", None, None, f"{code}1234", name)
+    for i, (code, name) in enumerate(NAICS_SECTORS.items())
+]
+
+
+@pytest.fixture(scope="module")
+def typed(tmp_path_factory):
+    """The tenants table of one dataset holding every TYPE_CASES row, keyed by uniqueid."""
+    registry = [registry_row(uid, AT_A, dba=dba, lic=lic, naics=naics)
+                for uid, dba, _, lic, naics, _ in TYPE_CASES]
+    places = [place_row(f"p_{uid}", AT_A, dba, category=category)
+              for uid, dba, category, _, _, _ in TYPE_CASES if dba in LINKED]
+    db = run_join(tmp_path_factory.mktemp("typed"), registry, {"b1": square_wkt(*A)}, places)
+    return tenants_by_id(db)
+
+
+def test_the_type_cases_cover_the_linked_rows_as_intended():
+    assert {uid for uid, dba, *_ in TYPE_CASES if dba in LINKED} == {v[1] for v in LINKED.values()}
+
+
+@pytest.mark.parametrize("uniqueid, expected",
+                         [(uid, expected) for uid, *_, expected in TYPE_CASES],
+                         ids=[case[0] for case in TYPE_CASES])
+def test_type_follows_the_category_license_naics_chain(typed, uniqueid, expected):
+    assert typed[uniqueid]["type"] == expected
+
+
+def test_the_linked_rows_really_are_linked_to_their_places(typed):
+    assert {uid: typed[uid]["category"] for uid in
+            ("cat_wins_over_license_and_naics", "cat_humanized",
+             "place_without_category_falls_to_license", "lic_upper")} == {
+        "cat_wins_over_license_and_naics": "restaurant",
+        "cat_humanized": "personal_or_beauty_service",
+        "place_without_category_falls_to_license": None,
+        "lic_upper": None,
+    }
+
+
+def test_category_stays_the_raw_overture_value(typed):
+    assert typed["cat_humanized"]["category"] == "personal_or_beauty_service"
+    assert typed["cat_humanized"]["type"] == "Personal or beauty service"
+
+
+def test_every_naics_sector_of_the_contract_is_covered(typed):
+    assert {typed[f"sector_{code}"]["type"] for code in NAICS_SECTORS} == set(NAICS_SECTORS.values())

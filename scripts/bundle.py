@@ -63,13 +63,14 @@ def load_tenants(con):
     """All tenants grouped by building id, each list already in timeline order."""
     cur = con.execute(
         "SELECT building_gers_id, uniqueid, name, address, start_year, end_year, status, "
-        "category, place_gers_id FROM tenants"
+        "category, type, place_gers_id FROM tenants"
     )
     by_building = defaultdict(list)
-    for (building, uniqueid, name, address, start, end, status, category, place) in cur.fetchall():
+    for (building, uniqueid, name, address, start, end, status, category, type_,
+         place) in cur.fetchall():
         by_building[building].append({
             "uniqueid": uniqueid, "name": name, "address": address, "start": start, "end": end,
-            "status": status, "category": category, "place": place,
+            "status": status, "category": category, "type": type_, "place": place,
         })
     for tenants in by_building.values():
         tenants.sort(key=tenant_sort_key)
@@ -126,7 +127,7 @@ def build(db_path, out_dir, as_of, overture_release):
         features.append(to_json(
             {"type": "Feature", "properties": properties, "geometry": geometries[building]}))
         public = [{key: t[key] for key in
-                   ("name", "address", "start", "end", "status", "category", "place")}
+                   ("name", "address", "start", "end", "status", "category", "type", "place")}
                   for t in tenants]
         timelines.append(f"{to_json(building)}:{to_json(public)}")
 

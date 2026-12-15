@@ -18,8 +18,8 @@ OVERTURE_RELEASE = "2026-11-18.0"
 
 REGISTRY_COLUMNS = [
     "uniqueid", "ownership_name", "dba_name", "full_business_address", "business_zip",
-    "self_reported_naics_code", "administratively_closed", "location_start_date",
-    "location_end_date", "location", "neighborhoods_analysis_boundaries",
+    "self_reported_naics_code", "lic_code_description", "administratively_closed",
+    "location_start_date", "location_end_date", "location", "neighborhoods_analysis_boundaries",
 ]
 ADMIN_CLOSED_FLAG = "***Administratively Closed"
 
@@ -54,8 +54,11 @@ def iso(day):
 
 def registry_row(uniqueid, at, dba="Some Shop", owner="Some Owner", address="100 Valencia St",
                  start="2018-05-01", end=None, admin_closed=False, hood="Mission", naics=None,
-                 location="from_at"):
-    """One registry row. `at` is a (lon, lat) pair; `location` overrides the WKT (or None)."""
+                 lic=None, location="from_at"):
+    """One registry row. `at` is a (lon, lat) pair; `location` overrides the WKT (or None).
+
+    `naics` is self_reported_naics_code and `lic` is lic_code_description.
+    """
     wkt = f"POINT ({at[0]} {at[1]})" if location == "from_at" else location
     return {
         "uniqueid": uniqueid,
@@ -64,6 +67,7 @@ def registry_row(uniqueid, at, dba="Some Shop", owner="Some Owner", address="100
         "full_business_address": address,
         "business_zip": "94110",
         "self_reported_naics_code": naics,
+        "lic_code_description": lic,
         "administratively_closed": ADMIN_CLOSED_FLAG if admin_closed else None,
         "location_start_date": iso(start),
         "location_end_date": iso(end),

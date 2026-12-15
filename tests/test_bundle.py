@@ -14,7 +14,7 @@ from helpers import (
 
 REPO = Path(__file__).resolve().parent.parent
 BUNDLE_FILES = ["meta.json", "buildings.geojson", "timelines.json", "bridge.csv"]
-TENANT_KEYS = ["name", "address", "start", "end", "status", "category", "place"]
+TENANT_KEYS = ["name", "address", "start", "end", "status", "category", "type", "place"]
 
 AT_A = center(0, 0)
 AT_B = center(1, 0)
@@ -107,12 +107,41 @@ def test_tenant_has_exactly_the_contract_keys_and_values(tmp_path):
     by_name = {t["name"]: t for t in timeline}
     assert by_name["Foreign Cinema"] == {
         "name": "Foreign Cinema", "address": "2534 Mission St", "start": 1998, "end": None,
-        "status": "open", "category": "restaurant", "place": "p1",
+        "status": "open", "category": "restaurant", "type": "Restaurant", "place": "p1",
     }
     assert by_name["Laszlo"] == {
         "name": "Laszlo", "address": "2534 Mission St", "start": 2005, "end": 2013,
-        "status": "closed", "category": None, "place": None,
+        "status": "closed", "category": None, "type": None, "place": None,
     }
+
+
+def test_type_reaches_the_timeline_from_category_license_and_naics(tmp_path):
+    registry = [
+        row("cat", dba="Foreign Cinema", lic="RESTAURANT - UNDER 1,000 SQFT", naics="722511"),
+        row("lic", dba="Laszlo", lic="RESTAURANT - UNDER 1,000 SQFT", naics="722511"),
+        row("naics", dba="Tartine", lic="Multiple", naics="445"),
+        row("none", dba="Nothing Here", lic="", naics="04"),
+    ]
+    places = [place_row("p1", AT_A, "Foreign Cinema", category="personal_or_beauty_service")]
+    timeline = make_bundle(tmp_path, registry, places=places)["timelines"]["b1"]
+    assert {t["name"]: (t["category"], t["type"]) for t in timeline} == {
+        "Foreign Cinema": ("personal_or_beauty_service", "Personal or beauty service"),
+        "Laszlo": (None, "Restaurant - under 1,000 sqft"),
+        "Tartine": (None, "Retail trade"),
+        "Nothing Here": (None, None),
+    }
+
+
+def test_the_other_bundle_files_do_not_depend_on_the_type(tmp_path):
+    """Only timelines.json carries `type`: meta, geojson and bridge ignore license and NAICS."""
+    plain = [row("r1", dba="Laszlo"), registry_row("r2", AT_B, dba="Tartine")]
+    typed = [row("r1", dba="Laszlo", lic="MASSAGE ESTABLISHMENT", naics="812199"),
+             registry_row("r2", AT_B, dba="Tartine", lic="CATERER", naics="722511")]
+    without = read_files(run_pipeline(tmp_path / "plain", plain, BUILDINGS))
+    with_type = read_files(run_pipeline(tmp_path / "typed", typed, BUILDINGS))
+    for name in ("meta.json", "buildings.geojson", "bridge.csv"):
+        assert without[name] == with_type[name]
+    assert without["timelines.json"] != with_type["timelines.json"]
 
 
 def test_name_address_and_start_fallbacks_reach_the_timeline(tmp_path):
@@ -270,10 +299,10 @@ def test_bridge_has_one_row_per_tenant(tmp_path):
 
 def sample_dataset():
     registry = [
-        row("r1", dba="Foreign Cinema", start="1998-06-01"),
-        row("r2", dba="Laszlo", start="2014-01-01", end="2020-01-01"),
+        row("r1", dba="Foreign Cinema", start="1998-06-01", lic="RESTAURANT - OVER 2,000 SQFT"),
+        row("r2", dba="Laszlo", start="2014-01-01", end="2020-01-01", lic="Multiple", naics="722511"),
         row("r3", dba="N/A", owner="Owner", admin_closed=True),
-        registry_row("r4", AT_B, start="2021-04-01"),
+        registry_row("r4", AT_B, start="2021-04-01", lic="CATERER"),
     ]
     places = [place_row("p1", AT_A, "Foreign Cinema", category="restaurant")]
     return registry, BUILDINGS, places

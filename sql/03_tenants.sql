@@ -3,24 +3,72 @@
 --   name:   dba_name; if blank or N/A the owner name; if that is blank too, '(unnamed)'
 --   status: closed_unknown when administratively closed (end is then null), closed when the row
 --           has an end date on or before the as-of date, else open
+--   type:   display label, first available of (contract section "Type"):
+--             1. the linked place's basic_category, underscores to spaces, first letter upper-case
+--             2. lic_code_description unless blank or 'Multiple', lower-cased then first letter
+--                upper-case
+--             3. the NAICS sector name of the first two digits of self_reported_naics_code, when
+--                the code is all digits and those two digits are a real sector
+--             4. null
 CREATE OR REPLACE TABLE tenants AS
+WITH sectors(prefix, sector) AS (VALUES
+  ('11', 'Agriculture, forestry and fishing'),
+  ('21', 'Mining and oil and gas'),
+  ('22', 'Utilities'),
+  ('23', 'Construction'),
+  ('31', 'Manufacturing'), ('32', 'Manufacturing'), ('33', 'Manufacturing'),
+  ('42', 'Wholesale trade'),
+  ('44', 'Retail trade'), ('45', 'Retail trade'),
+  ('48', 'Transportation and warehousing'), ('49', 'Transportation and warehousing'),
+  ('51', 'Information'),
+  ('52', 'Finance and insurance'),
+  ('53', 'Real estate and rental'),
+  ('54', 'Professional, scientific and technical services'),
+  ('55', 'Management of companies'),
+  ('56', 'Administrative and support services'),
+  ('61', 'Educational services'),
+  ('62', 'Health care and social assistance'),
+  ('71', 'Arts, entertainment and recreation'),
+  ('72', 'Accommodation and food services'),
+  ('81', 'Other services'),
+  ('92', 'Public administration')
+),
+base AS (
+  SELECT
+    m.uniqueid,
+    rb.building_gers_id,
+    COALESCE(
+      CASE WHEN upper(trim(m.dba_name)) NOT IN ('', 'N/A') THEN m.dba_name END,
+      CASE WHEN upper(trim(m.ownership_name)) NOT IN ('', 'N/A') THEN m.ownership_name END,
+      '(unnamed)'
+    ) AS name,
+    COALESCE(CASE WHEN upper(trim(m.address)) NOT IN ('', 'N/A') THEN m.address END, '') AS address,
+    year(m.start_date) AS start_year,
+    CASE WHEN NOT m.admin_closed THEN year(m.end_date) END AS end_year,
+    CASE WHEN m.admin_closed THEN 'closed_unknown'
+         WHEN m.end_date IS NOT NULL THEN 'closed'
+         ELSE 'open' END AS status,
+    p.basic_category AS category,
+    rp.place_gers_id,
+    -- the three candidate labels before their first letter is capitalised (null when unusable)
+    replace(nullif(trim(p.basic_category), ''), '_', ' ') AS category_text,
+    CASE WHEN lower(trim(m.lic_desc)) NOT IN ('', 'multiple') THEN lower(trim(m.lic_desc)) END
+      AS license_text,
+    nullif(trim(m.naics), '') AS naics_code
+  FROM mission m
+  JOIN reg_building rb USING (uniqueid)
+  LEFT JOIN reg_place rp USING (uniqueid)
+  LEFT JOIN places p ON p.id = rp.place_gers_id
+)
 SELECT
-  m.uniqueid,
-  rb.building_gers_id,
+  b.uniqueid, b.building_gers_id, b.name, b.address, b.start_year, b.end_year, b.status,
+  b.category,
   COALESCE(
-    CASE WHEN upper(trim(m.dba_name)) NOT IN ('', 'N/A') THEN m.dba_name END,
-    CASE WHEN upper(trim(m.ownership_name)) NOT IN ('', 'N/A') THEN m.ownership_name END,
-    '(unnamed)'
-  ) AS name,
-  COALESCE(CASE WHEN upper(trim(m.address)) NOT IN ('', 'N/A') THEN m.address END, '') AS address,
-  year(m.start_date) AS start_year,
-  CASE WHEN NOT m.admin_closed THEN year(m.end_date) END AS end_year,
-  CASE WHEN m.admin_closed THEN 'closed_unknown'
-       WHEN m.end_date IS NOT NULL THEN 'closed'
-       ELSE 'open' END AS status,
-  p.basic_category AS category,
-  rp.place_gers_id
-FROM mission m
-JOIN reg_building rb USING (uniqueid)
-LEFT JOIN reg_place rp USING (uniqueid)
-LEFT JOIN places p ON p.id = rp.place_gers_id;
+    upper(left(b.category_text, 1)) || substr(b.category_text, 2),
+    upper(left(b.license_text, 1)) || substr(b.license_text, 2),
+    s.sector
+  ) AS type,
+  b.place_gers_id
+FROM base b
+LEFT JOIN sectors s
+  ON regexp_full_match(b.naics_code, '[0-9]{2,}') AND s.prefix = left(b.naics_code, 2);
