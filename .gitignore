@@ -11,3 +11,8 @@ results/*.log
 results/*.done
 __pycache__/
 .pytest_cache/
+
+# Secrets: API keys live here, never in git.
+.env
+.env.*
+!.env.example
