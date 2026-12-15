@@ -1,10 +1,13 @@
 """Write the data bundle (docs/bundle-contract.md) from the tables left by scripts/join.py.
 
     python scripts/bundle.py --db build/work.duckdb --out build/bundle \\
-        --as-of 2026-12-14 --overture-release 2026-11-18.0
+        --as-of 2026-12-14 --overture-release 2026-11-18.0 \\
+        --addresses data/mission_addresses.parquet
 
 Writes meta.json, buildings.geojson, timelines.json and bridge.csv. The output depends only on the
-database and the arguments, so repeated runs give identical bytes.
+database, the addresses file and the arguments, so repeated runs give identical bytes. Without
+the addresses file bridge.csv is still written, with an empty address_check column
+(scripts/address_check.py).
 """
 import argparse
 import csv
@@ -16,11 +19,13 @@ from pathlib import Path
 
 import duckdb
 
+from address_check import address_check_rows, load_address_points
+
 AREA = "mission"
 FIRST_YEAR = 2014
 CLOSED_UNKNOWN = "closed_unknown"
 BRIDGE_COLUMNS = ["uniqueid", "building_gers_id", "place_gers_id", "match_method", "score",
-                  "distance_m", "address_agrees"]
+                  "distance_m", "address_agrees", "address_check"]
 PUBLIC_TENANT_KEYS = ("name", "address", "start", "end", "status", "category", "type", "place",
                       "storefront", "place_status")
 
@@ -95,7 +100,8 @@ def load_geometries(con):
     return geometries
 
 
-def bridge_rows(con):
+def bridge_rows(con, checks):
+    """The rows of bridge.csv; `checks` maps uniqueid to its address check, None when not run."""
     cur = con.execute(
         "SELECT rb.uniqueid, rb.building_gers_id, rp.place_gers_id, rb.match_method, "
         "rp.score, rb.dist_m, rp.address_agrees "
@@ -104,15 +110,20 @@ def bridge_rows(con):
     rows = [
         [uniqueid, building, place or "", method,
          "" if score is None else f"{score:.4f}", f"{dist_m:.1f}",
-         "" if agrees is None else ("yes" if agrees else "no")]
+         "" if agrees is None else ("yes" if agrees else "no"),
+         "" if checks is None else checks[uniqueid]]
         for uniqueid, building, place, method, score, dist_m, agrees in cur.fetchall()
     ]
     rows.sort(key=lambda r: r[0])
     return rows
 
 
-def build(db_path, out_dir, as_of, overture_release):
-    """Write the four bundle files into `out_dir`. Returns the meta dict."""
+def build(db_path, out_dir, as_of, overture_release, addresses=None):
+    """Write the four bundle files into `out_dir`. Returns the meta dict.
+
+    `addresses` is the Overture addresses parquet file for the address check. When it is None or
+    the file does not exist, the address_check column of bridge.csv is empty.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     last_year = as_of.year
@@ -122,7 +133,11 @@ def build(db_path, out_dir, as_of, overture_release):
         con.execute("LOAD spatial")
         by_building = load_tenants(con)
         geometries = load_geometries(con)
-        bridge = bridge_rows(con)
+        checks = None
+        if addresses is not None and Path(addresses).exists():
+            load_address_points(con, addresses)
+            checks = dict(address_check_rows(con))
+        bridge = bridge_rows(con, checks)
     finally:
         con.close()
 
@@ -165,8 +180,13 @@ def main(argv=None):
     parser.add_argument("--as-of", type=date.fromisoformat, required=True,
                         help="registry download date, YYYY-MM-DD")
     parser.add_argument("--overture-release", required=True)
+    parser.add_argument("--addresses", type=Path,
+                        help="Overture addresses parquet file for the address check of bridge.csv")
     args = parser.parse_args(argv)
-    build(args.db, args.out, args.as_of, args.overture_release)
+    if args.addresses is not None and not args.addresses.exists():
+        print(f"{args.addresses} not found: address_check is left empty in bridge.csv",
+              file=sys.stderr)
+    build(args.db, args.out, args.as_of, args.overture_release, args.addresses)
     return 0
 
 
