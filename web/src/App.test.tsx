@@ -44,7 +44,7 @@ const meta: Meta = {
   building_count: 2,
   tenant_count: 4,
   bbox: [-122.43, 37.74, -122.39, 37.79],
-  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 },
+  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 11, maxzoom: 16 },
   neighborhood_count: 2,
 };
 

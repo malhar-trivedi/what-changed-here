@@ -25,7 +25,7 @@ export type RawBundle = {
 const FIRST_YEAR = 2014;
 const GEOMETRY_TYPES = ['Polygon', 'MultiPolygon'];
 const AREAS = ['mission', 'san-francisco'];
-const TILES = { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 };
+const TILES = { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 11, maxzoom: 16 };
 /** Coordinates are written with 6 decimals; this is the slack for comparing two of them. */
 const EPSILON = 1e-6;
 

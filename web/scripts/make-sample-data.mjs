@@ -225,7 +225,7 @@ const NEIGHBORHOODS = [
 const slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 const neighborhoodOf = (index) => NEIGHBORHOODS.find(({ buildings }) => buildings(index)).name;
 
-const TILES = { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 };
+const TILES = { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 11, maxzoom: 16 };
 
 /** West, south, east, north of every coordinate of the geometries, 6 decimals. */
 function boundsOf(geometries) {

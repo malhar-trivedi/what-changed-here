@@ -10,7 +10,7 @@ const meta = (first_year: number, last_year: number): Meta => ({
   building_count: 0,
   tenant_count: 0,
   bbox: [-122.43, 37.74, -122.4, 37.77],
-  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 },
+  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 11, maxzoom: 16 },
   neighborhood_count: 0,
 });
 

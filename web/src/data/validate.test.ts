@@ -10,7 +10,7 @@ const meta: Meta = {
   building_count: 177000,
   tenant_count: 290000,
   bbox: [-122.514, 37.708, -122.357, 37.833],
-  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 },
+  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 11, maxzoom: 16 },
   neighborhood_count: 41,
 };
 

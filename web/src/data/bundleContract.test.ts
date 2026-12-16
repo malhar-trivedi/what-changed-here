@@ -86,7 +86,7 @@ function validBundle(): Bundle {
       building_count: 2,
       tenant_count: 4,
       bbox: [-122.42, 37.75, -122.409, 37.761],
-      tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 },
+      tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 11, maxzoom: 16 },
       neighborhood_count: 2,
     },
     neighborhoods: [
@@ -226,6 +226,8 @@ describe('contractViolations', () => {
 
     it('rejects tiles that are not the ones the contract names', () => {
       expect(violationsAfter((b) => (b.meta.tiles.maxzoom = 14))).toContainEqual(expect.stringContaining('tiles'));
+      // The tiles start at zoom 11, where the city opens; the first plan said 12.
+      expect(violationsAfter((b) => (b.meta.tiles.minzoom = 12))).toContainEqual(expect.stringContaining('tiles'));
       expect(violationsAfter((b) => (b.meta.tiles.file = 'sf.pmtiles'))).toContainEqual(expect.stringContaining('tiles'));
     });
 

@@ -66,7 +66,7 @@ const meta: Meta = {
   building_count: 2,
   tenant_count: 4,
   bbox: [-122.514, 37.708, -122.357, 37.833],
-  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 },
+  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 11, maxzoom: 16 },
   neighborhood_count: 2,
 };
 
@@ -146,7 +146,7 @@ describe('MapView', () => {
     expect(map.addSource).toHaveBeenCalledWith('buildings', {
       type: 'vector',
       url: `pmtiles://${window.location.origin}/data/buildings.pmtiles`,
-      minzoom: 12,
+      minzoom: 11,
       maxzoom: 16,
     });
   });
