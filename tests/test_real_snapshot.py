@@ -69,7 +69,7 @@ def test_meta_json_fields(real):
     assert (meta["first_year"], meta["last_year"]) == (2014, 2026)
     assert 5300 <= meta["building_count"] <= 5500        # feasibility found 5,384
     assert 24500 <= meta["tenant_count"] <= 25104        # feasibility matched 24,829
-    assert meta["building_count"] == len(real["geojson"]["features"]) == len(real["timelines"])
+    assert meta["building_count"] == len(real["features"]) == len(real["timelines"])
     assert meta["tenant_count"] == sum(len(v) for v in real["timelines"].values())
 
 
@@ -83,10 +83,10 @@ def test_the_city_area_runs_end_to_end_and_keeps_every_mission_match(real, real_
     assert all(city_rows.get(r["uniqueid"]) == r for r in real["bridge"])
 
 
-def test_every_feature_has_n_and_all_year_codes(real):
-    required = ({"id", "n", "ns"} | {f"y{y}" for y in range(2014, 2027)}
+def test_every_feature_has_n_all_year_codes_and_the_tile_properties(real):
+    required = ({"id", "n", "ns", "nb", "cx", "cy"} | {f"y{y}" for y in range(2014, 2027)}
                 | {f"s{y}" for y in range(2014, 2027)})
-    for feature in real["geojson"]["features"]:
+    for feature in real["features"]:
         props = feature["properties"]
         assert set(props) == required
         assert all(props[f"y{y}"] in (0, 1, 2, 3) for y in range(2014, 2027))
@@ -96,14 +96,14 @@ def test_every_feature_has_n_and_all_year_codes(real):
 
 
 def test_timeline_keys_equal_the_feature_ids(real):
-    ids = [f["properties"]["id"] for f in real["geojson"]["features"]]
+    ids = [f["properties"]["id"] for f in real["features"]]
     assert ids == sorted(ids)
-    assert set(real["timelines"]) == set(ids)
+    assert set(real["timelines"]) == set(ids)         # read_bundle fails on an id in two files
 
 
 def test_year_codes_agree_with_the_timelines(real):
     """Recompute every code from the published timelines, as the contract defines them."""
-    for feature in real["geojson"]["features"]:
+    for feature in real["features"]:
         props = feature["properties"]
         counted = [t for t in real["timelines"][props["id"]] if t["status"] != "closed_unknown"]
         arrivals = {t["start"] for t in counted}
@@ -203,14 +203,14 @@ def test_the_559_tenant_building_is_mostly_unit_level_registrations(real):
 
 
 def test_ns_counts_the_storefront_tenants_of_every_building(real):
-    for feature in real["geojson"]["features"]:
+    for feature in real["features"]:
         props = feature["properties"]
         assert props["ns"] == sum(t["storefront"] for t in real["timelines"][props["id"]])
         assert props["ns"] <= props["n"]
 
 
 def test_storefront_codes_are_a_subset_of_the_year_codes_in_every_building(real):
-    for feature in real["geojson"]["features"]:
+    for feature in real["features"]:
         props = feature["properties"]
         for year in range(2014, 2027):
             assert props[f"s{year}"] & ~props[f"y{year}"] == 0, (props["id"], year)
@@ -218,7 +218,7 @@ def test_storefront_codes_are_a_subset_of_the_year_codes_in_every_building(real)
 
 def test_storefront_codes_agree_with_the_timelines(real):
     """Recompute every s<year> from the published storefront tenants, as the contract defines it."""
-    for feature in real["geojson"]["features"]:
+    for feature in real["features"]:
         props = feature["properties"]
         counted = [t for t in real["timelines"][props["id"]]
                    if t["storefront"] and t["status"] != "closed_unknown"]
@@ -251,6 +251,77 @@ def test_bridge_address_agrees_is_filled_exactly_for_the_linked_rows(real):
             assert row["address_agrees"] == "" and row["score"] == "", row
     assert any(r["address_agrees"] == "no" for r in real["bridge"])
     assert any(r["address_agrees"] == "yes" for r in real["bridge"])
+
+
+# ---- the whole-city layout ---------------------------------------------------------------------
+
+def test_every_building_has_an_nb_that_is_a_neighborhood_slug_with_its_timeline_file(real):
+    slugs = {n["slug"] for n in real["neighborhoods"]}
+    for feature in real["features"]:
+        props = feature["properties"]
+        assert props["nb"] in slugs, props["id"]
+        assert props["id"] in real["timeline_files"][props["nb"]], props["id"]
+
+
+def test_neighborhood_counts_agree_with_meta_and_the_timeline_files(real):
+    meta, neighborhoods = real["meta"], real["neighborhoods"]
+    assert sum(n["tenants"] for n in neighborhoods) == meta["tenant_count"] == 24829
+    assert sum(n["buildings"] for n in neighborhoods) == meta["building_count"]
+    assert meta["neighborhood_count"] == len(neighborhoods) == len(real["timeline_files"])
+    assert meta["neighborhood_count"] > 1                       # the Mission area spans several
+    assert [n["name"] for n in neighborhoods] == sorted(n["name"] for n in neighborhoods)
+    assert {n["slug"] for n in neighborhoods} == set(real["timeline_files"])
+    for n in neighborhoods:
+        mapping = real["timeline_files"][n["slug"]]
+        assert n["buildings"] == len(mapping)
+        assert n["tenants"] == sum(len(tenants) for tenants in mapping.values())
+
+
+def test_every_building_with_an_address_is_in_search_json_and_no_other(real):
+    labels = {row[1]: row for row in real["search"]}
+    assert len(labels) == len(real["search"])                    # one row per building
+    for building, tenants in real["timelines"].items():
+        addresses = [t["address"].strip() for t in tenants if t["address"].strip()]
+        assert (building in labels) == bool(addresses), building
+    assert real["search"] == sorted(real["search"], key=lambda r: (r[0].lower(), r[1]))
+    assert len(real["search"]) > 0.9 * real["meta"]["building_count"]
+
+
+def test_search_rows_point_at_the_building_and_its_neighborhood(real):
+    centers = {f["properties"]["id"]: f["properties"] for f in real["features"]}
+    for label, building, nb, cx, cy in real["search"]:
+        props = centers[building]
+        assert (nb, cx, cy) == (props["nb"], props["cx"], props["cy"])
+        assert label in {t["address"].strip() for t in real["timelines"][building]}
+
+
+def test_the_yearly_counts_over_the_neighborhoods_equal_a_count_from_the_timeline_files(real):
+    tenants = [t for timeline in real["timelines"].values() for t in timeline
+               if t["status"] != "closed_unknown"]
+    for year in range(2014, 2027):
+        totals = {key: sum(row[key] for n in real["neighborhoods"] for row in n["years"]
+                           if row["year"] == year)
+                  for key in ("arrivals", "departures", "storefront_arrivals",
+                              "storefront_departures")}
+        assert totals == {
+            "arrivals": sum(t["start"] == year for t in tenants),
+            "departures": sum(t["end"] == year for t in tenants),
+            "storefront_arrivals": sum(t["start"] == year and t["storefront"] for t in tenants),
+            "storefront_departures": sum(t["end"] == year and t["storefront"] for t in tenants),
+        }, year
+    assert all([row["year"] for row in n["years"]] == list(range(2014, 2027))
+               for n in real["neighborhoods"])
+
+
+def test_the_bboxes_contain_the_buildings_and_their_centers(real):
+    west, south, east, north = real["meta"]["bbox"]
+    assert west < east and south < north
+    bbox = {n["slug"]: n["bbox"] for n in real["neighborhoods"]}
+    for feature in real["features"]:
+        props = feature["properties"]
+        assert west <= props["cx"] <= east and south <= props["cy"] <= north
+        w, s, e, n = bbox[props["nb"]]
+        assert w <= props["cx"] <= e and s <= props["cy"] <= n
 
 
 # ---- address check ----------------------------------------------------------------------------

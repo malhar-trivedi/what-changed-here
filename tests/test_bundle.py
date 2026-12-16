@@ -1,4 +1,6 @@
-"""The bundle step: year codes, timelines, buildings.geojson, meta.json and bridge.csv."""
+"""The bundle step: year codes, timelines, the whole-city layout (docs/bundle-contract.md),
+meta.json and bridge.csv."""
+import json
 import random
 import re
 import subprocess
@@ -16,7 +18,8 @@ from helpers import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-BUNDLE_FILES = ["meta.json", "buildings.geojson", "timelines.json", "bridge.csv"]
+FLAT_FILES = ["meta.json", "neighborhoods.json", "search.json", "buildings.geojsonl", "bridge.csv"]
+OLD_LAYOUT_FILES = ["buildings.geojson", "timelines.json", "buildings.pmtiles"]
 TENANT_KEYS = ["name", "address", "start", "end", "status", "category", "type", "place",
                "storefront", "place_status"]
 BRIDGE_HEADER = ("uniqueid,building_gers_id,place_gers_id,match_method,score,distance_m,"
@@ -152,15 +155,18 @@ def test_type_reaches_the_timeline_from_category_license_and_naics(tmp_path):
 
 
 def test_the_other_bundle_files_do_not_depend_on_the_type(tmp_path):
-    """Only timelines.json carries `type`: meta, geojson and bridge ignore license and NAICS."""
+    """Only the timelines carry `type`: every other file ignores license and NAICS."""
     plain = [row("r1", dba="Laszlo"), registry_row("r2", AT_B, dba="Tartine")]
     typed = [row("r1", dba="Laszlo", lic="MASSAGE ESTABLISHMENT", naics="812199"),
              registry_row("r2", AT_B, dba="Tartine", lic="CATERER", naics="722511")]
     without = read_files(run_pipeline(tmp_path / "plain", plain, BUILDINGS))
     with_type = read_files(run_pipeline(tmp_path / "typed", typed, BUILDINGS))
-    for name in ("meta.json", "buildings.geojson", "bridge.csv"):
-        assert without[name] == with_type[name]
-    assert without["timelines.json"] != with_type["timelines.json"]
+    assert without.keys() == with_type.keys()
+    for name in without:
+        if name.startswith("timelines/"):
+            assert without[name] != with_type[name], name
+        else:
+            assert without[name] == with_type[name], name
 
 
 def test_name_address_and_start_fallbacks_reach_the_timeline(tmp_path):
@@ -203,11 +209,11 @@ def test_n_equals_the_timeline_length(tmp_path):
 
 def test_buildings_without_a_matched_row_are_left_out(tmp_path):
     parsed = make_bundle(tmp_path, [row("r1")], BUILDINGS)
-    assert [f["properties"]["id"] for f in parsed["geojson"]["features"]] == ["b1"]
+    assert [f["properties"]["id"] for f in parsed["features"]] == ["b1"]
     assert list(parsed["timelines"]) == ["b1"]
 
 
-# ---- buildings.geojson ----------------------------------------------------------------------
+# ---- buildings.geojsonl ---------------------------------------------------------------------
 
 def test_features_are_sorted_by_id_and_timeline_keys_equal_the_feature_ids(tmp_path):
     buildings = {"b_c": BUILDINGS["b1"], "b_a": BUILDINGS["b2"],
@@ -215,9 +221,9 @@ def test_features_are_sorted_by_id_and_timeline_keys_equal_the_feature_ids(tmp_p
     registry = [registry_row("r1", center(0, 0)), registry_row("r2", center(1, 0)),
                 registry_row("r3", center(2, 0))]
     parsed = make_bundle(tmp_path, registry, buildings)
-    ids = [f["properties"]["id"] for f in parsed["geojson"]["features"]]
+    ids = [f["properties"]["id"] for f in parsed["features"]]
     assert ids == ["b_a", "b_b", "b_c"]
-    assert list(parsed["timelines"]) == ids
+    assert sorted(parsed["timelines"]) == ids
 
 
 def test_coordinates_are_rounded_to_6_decimals(tmp_path):
@@ -225,7 +231,7 @@ def test_coordinates_are_rounded_to_6_decimals(tmp_path):
            "-122.4197876543 37.7602012345,-122.4199876543 37.7602012345,"
            "-122.4199876543 37.7600012345))")
     parsed = make_bundle(tmp_path, [row("r1")], {"b1": wkt})
-    [feature] = parsed["geojson"]["features"]
+    [feature] = parsed["features"]
     assert feature["type"] == "Feature"
     assert feature["geometry"] == {"type": "Polygon", "coordinates": [[
         [-122.419988, 37.760001], [-122.419788, 37.760001], [-122.419788, 37.760201],
@@ -233,13 +239,19 @@ def test_coordinates_are_rounded_to_6_decimals(tmp_path):
     ]]}
 
 
-def test_geojson_is_a_feature_collection_with_the_property_order_of_the_contract(tmp_path):
-    parsed = make_bundle(tmp_path, [row("r1")])
-    assert parsed["geojson"]["type"] == "FeatureCollection"
-    [feature] = parsed["geojson"]["features"]
-    assert list(feature["properties"]) == (
-        ["id", "n"] + [f"y{y}" for y in range(2014, 2027)]
-        + ["ns"] + [f"s{y}" for y in range(2014, 2027)])
+def test_geojsonl_has_one_feature_per_line_with_the_property_order_of_the_contract(tmp_path):
+    out_dir = run_pipeline(tmp_path, [row("r1"), registry_row("r2", AT_B)], BUILDINGS)
+    text = (out_dir / "buildings.geojsonl").read_text(encoding="utf-8")
+    assert text.endswith("\n") and "\n\n" not in text
+    lines = text.splitlines()
+    assert len(lines) == 2
+    for line in lines:
+        feature = json.loads(line)
+        assert feature["type"] == "Feature"
+        assert list(feature) == ["type", "properties", "geometry"]
+        assert list(feature["properties"]) == (
+            ["id", "n"] + [f"y{y}" for y in range(2014, 2027)]
+            + ["ns"] + [f"s{y}" for y in range(2014, 2027)] + ["nb", "cx", "cy"])
 
 
 # ---- meta.json ------------------------------------------------------------------------------
@@ -263,12 +275,16 @@ def test_meta_json_fields_and_counts(tmp_path):
         "last_year": 2026,
         "building_count": 2,
         "tenant_count": 3,
+        "bbox": [-122.42, 37.76, -122.4188, 37.7602],
+        "tiles": {"file": "buildings.pmtiles", "layer": "buildings", "minzoom": 11, "maxzoom": 16},
+        "neighborhood_count": 1,
     }
     assert list(parsed["meta"]) == [
         "area", "registry_as_of", "overture_release", "first_year", "last_year",
-        "building_count", "tenant_count",
+        "building_count", "tenant_count", "bbox", "tiles", "neighborhood_count",
     ]
-    assert parsed["meta"]["building_count"] == len(parsed["geojson"]["features"])
+    assert list(parsed["meta"]["tiles"]) == ["file", "layer", "minzoom", "maxzoom"]
+    assert parsed["meta"]["building_count"] == len(parsed["features"])
     assert parsed["meta"]["tenant_count"] == sum(len(v) for v in parsed["timelines"].values())
 
 
@@ -284,7 +300,7 @@ def test_last_year_follows_the_as_of_year(tmp_path):
     assert parsed["meta"]["registry_as_of"] == "2024-06-30"
     props = props_by_id(parsed)["b1"]
     assert list(props) == (["id", "n"] + [f"y{y}" for y in range(2014, 2025)]
-                           + ["ns"] + [f"s{y}" for y in range(2014, 2025)])
+                           + ["ns"] + [f"s{y}" for y in range(2014, 2025)] + ["nb", "cx", "cy"])
     assert codes(props, last=2024) == {**{y: 0 for y in range(2014, 2025)}, 2020: 1, 2024: 1}
     tenants = {t["name"]: (t["start"], t["end"], t["status"]) for t in parsed["timelines"]["b1"]}
     assert tenants == {
@@ -517,8 +533,9 @@ def test_the_check_changes_only_the_address_check_column_of_the_bundle(tmp_path)
     write_addresses(parquet, ADDRESS_POINTS)
     out_dirs = bundle_each_over_one_join(tmp_path, ADDRESS_ROWS, {"off": None, "on": parquet})
     off, on = read_files(out_dirs["off"]), read_files(out_dirs["on"])
-    for name in ("meta.json", "buildings.geojson", "timelines.json"):
-        assert on[name] == off[name], name
+    for name in on:
+        if name != "bridge.csv":
+            assert on[name] == off[name], name
     assert on["bridge.csv"] != off["bridge.csv"]
     assert without_last_column(on["bridge.csv"]) == without_last_column(off["bridge.csv"])
 
@@ -572,7 +589,10 @@ def sample_dataset():
 
 
 def read_files(out_dir):
-    return {name: (Path(out_dir) / name).read_bytes() for name in BUNDLE_FILES}
+    """Every file under `out_dir` as {path relative to it: bytes}, timelines/ files included."""
+    out_dir = Path(out_dir)
+    return {path.relative_to(out_dir).as_posix(): path.read_bytes()
+            for path in sorted(out_dir.rglob("*")) if path.is_file()}
 
 
 def test_output_is_identical_when_run_twice(tmp_path):
@@ -605,12 +625,14 @@ def test_the_city_area_changes_nothing_but_meta_area_for_mission_data(tmp_path):
     mission = read_files(run_pipeline(tmp_path / "m", registry, buildings, places, area=MISSION))
     city = read_files(run_pipeline(tmp_path / "c", registry, buildings, places,
                                    area=get_area("san-francisco")))
-    for name in ("buildings.geojson", "timelines.json", "bridge.csv"):
-        assert city[name] == mission[name], name
+    assert city.keys() == mission.keys()
+    for name in city:
+        if name != "meta.json":
+            assert city[name] == mission[name], name
     assert city["meta.json"] == mission["meta.json"].replace(b'"mission"', b'"san-francisco"')
 
 
-def test_command_line_scripts_write_the_four_files_identically_on_every_run(tmp_path):
+def test_command_line_scripts_write_every_file_identically_on_every_run(tmp_path):
     registry, buildings, places = sample_dataset()
     data_dir = tmp_path / "data"
     write_dataset(data_dir, registry, buildings, places)
@@ -627,4 +649,240 @@ def test_command_line_scripts_write_the_four_files_identically_on_every_run(tmp_
             check=True, capture_output=True, text=True)
         outputs.append(read_files(out))
     assert outputs[0] == outputs[1]
-    assert set(outputs[0]) == set(BUNDLE_FILES)
+    assert set(outputs[0]) == set(FLAT_FILES) | {"timelines/mission.json"}
+
+
+# ---- the whole-city layout ------------------------------------------------------------------
+
+CASTRO = "Castro/Upper Market"
+AT_C, AT_D = center(2, 0), center(3, 0)
+CITY_BUILDINGS = {**BUILDINGS, "b3": square_wkt(*cell(2, 0)), "b4": square_wkt(*cell(3, 0))}
+CITY_REGISTRY = [
+    # b1 spans two neighborhoods: two Mission tenants and one from Noe Valley, which has no
+    # building of its own. One tenant is a landlord (not a storefront).
+    registry_row("r1", AT_A, dba="Cafe One", address="100 Valencia St", start="2018-05-01"),
+    registry_row("r2", AT_A, dba="Holdings LLC", address="100 Valencia St #4", naics=LANDLORD,
+                 start="2016-02-01", end="2019-03-01"),
+    registry_row("r3", AT_A, dba="Noe Shop", address="100 Valencia St", start="2020-06-01",
+                 hood="Noe Valley"),
+    registry_row("r4", AT_B, dba="Old Cinema", address="2534 Mission St", start="2010-01-01",
+                 end="2017-04-01", hood=CASTRO),
+    registry_row("r5", AT_B, dba="Laszlo", address="2534 Mission St", start="2019-01-01",
+                 hood=CASTRO),
+    # b3 has no address, and its only tenant is administratively closed
+    registry_row("r6", AT_C, dba="Ghost", address=None, start="2021-03-01", admin_closed=True),
+    registry_row("r7", AT_D, dba="Corner Bar", address="9 B St", start="2018-09-01", hood=CASTRO),
+]
+
+
+@pytest.fixture(scope="module")
+def city(tmp_path_factory):
+    out_dir = run_pipeline(tmp_path_factory.mktemp("city"), CITY_REGISTRY, CITY_BUILDINGS)
+    return {"dir": out_dir, **read_bundle(out_dir)}
+
+
+def test_the_bundle_holds_exactly_the_files_of_the_layout(city):
+    assert set(read_files(city["dir"])) == set(FLAT_FILES) | {
+        "timelines/castro-upper-market.json", "timelines/mission.json"}
+
+
+def test_the_old_single_files_and_stale_tiles_are_removed_and_stale_timelines_too(tmp_path):
+    out_dir = tmp_path / "bundle"
+    (out_dir / "timelines").mkdir(parents=True)
+    for stale in ("buildings.geojson", "timelines.json", "buildings.pmtiles",
+                  "timelines/stale.json", "timelines/noe-valley.json"):
+        (out_dir / stale).write_text("{}", encoding="utf-8")
+    db = run_join(tmp_path, CITY_REGISTRY, CITY_BUILDINGS)
+    bundle.build(db, out_dir, AS_OF, OVERTURE_RELEASE, area=MISSION)
+    assert sorted(read_files(out_dir)) == sorted(
+        FLAT_FILES + ["timelines/castro-upper-market.json", "timelines/mission.json"])
+    assert not any((out_dir / name).exists() for name in OLD_LAYOUT_FILES)
+    assert read_files(out_dir) == read_files(run_pipeline(tmp_path / "fresh", CITY_REGISTRY,
+                                                          CITY_BUILDINGS))
+
+
+def test_meta_json_has_the_bbox_of_all_buildings_the_tiles_and_the_neighborhood_count(city):
+    assert city["meta"] == {
+        "area": "mission",
+        "registry_as_of": "2026-12-14",
+        "overture_release": OVERTURE_RELEASE,
+        "first_year": 2014,
+        "last_year": 2026,
+        "building_count": 4,
+        "tenant_count": 7,
+        "bbox": [-122.42, 37.76, -122.4168, 37.7602],
+        "tiles": {"file": "buildings.pmtiles", "layer": "buildings", "minzoom": 11, "maxzoom": 16},
+        "neighborhood_count": 2,
+    }
+    assert list(city["meta"])[-3:] == ["bbox", "tiles", "neighborhood_count"]
+    assert city["meta"]["neighborhood_count"] == len(city["neighborhoods"])
+
+
+def test_neighborhoods_json_is_sorted_by_name_with_the_contract_keys(city):
+    assert city["neighborhoods"] == [
+        {"slug": "castro-upper-market", "name": CASTRO, "bbox": [-122.419, 37.76, -122.4168, 37.7602],
+         "buildings": 2, "tenants": 3, "years": city["neighborhoods"][0]["years"]},
+        {"slug": "mission", "name": "Mission", "bbox": [-122.42, 37.76, -122.4178, 37.7602],
+         "buildings": 2, "tenants": 4, "years": city["neighborhoods"][1]["years"]},
+    ]
+    for entry in city["neighborhoods"]:
+        assert list(entry) == ["slug", "name", "bbox", "buildings", "tenants", "years"]
+        assert [row["year"] for row in entry["years"]] == list(range(2014, 2027))
+        assert all(list(row) == ["year", "arrivals", "departures", "storefront_arrivals",
+                                 "storefront_departures"] for row in entry["years"])
+
+
+def test_neighborhood_tenants_and_buildings_sum_to_the_meta_counts(city):
+    assert sum(n["tenants"] for n in city["neighborhoods"]) == city["meta"]["tenant_count"]
+    assert sum(n["buildings"] for n in city["neighborhoods"]) == city["meta"]["building_count"]
+
+
+def test_the_years_rows_equal_a_count_made_from_the_timeline_files(city):
+    for entry in city["neighborhoods"]:
+        tenants = [t for tenants in city["timeline_files"][entry["slug"]].values() for t in tenants]
+        assert entry["tenants"] == len(tenants)
+        counted = [t for t in tenants if t["status"] != "closed_unknown"]
+        for row in entry["years"]:
+            year = row["year"]
+            assert row == {
+                "year": year,
+                "arrivals": sum(t["start"] == year for t in counted),
+                "departures": sum(t["end"] == year for t in counted),
+                "storefront_arrivals": sum(t["start"] == year for t in counted if t["storefront"]),
+                "storefront_departures": sum(t["end"] == year for t in counted if t["storefront"]),
+            }, (entry["slug"], year)
+    # the counts are not all zero, and they separate storefronts from the rest and skip ghosts
+    mission = {row["year"]: row for row in city["neighborhoods"][1]["years"]}
+    assert (mission[2016]["arrivals"], mission[2016]["storefront_arrivals"]) == (1, 0)   # landlord
+    assert (mission[2019]["departures"], mission[2019]["storefront_departures"]) == (1, 0)
+    assert (mission[2018]["arrivals"], mission[2018]["storefront_arrivals"]) == (1, 1)
+    assert mission[2021]["arrivals"] == 0                           # the closed_unknown ghost
+    assert mission[2020]["arrivals"] == 1                           # the Noe Valley tenant of b1
+
+
+def test_timelines_has_one_file_per_neighborhood_and_every_building_in_exactly_one(city):
+    assert sorted(city["timeline_files"]) == ["castro-upper-market", "mission"]
+    assert [set(m) for _, m in sorted(city["timeline_files"].items())] == [{"b2", "b4"},
+                                                                          {"b1", "b3"}]
+    assert set(city["timelines"]) == {f["properties"]["id"] for f in city["features"]}
+    assert len(city["timelines"]) == city["meta"]["building_count"]
+    assert sum(len(t) for t in city["timelines"].values()) == city["meta"]["tenant_count"]
+    for mapping in city["timeline_files"].values():
+        assert list(mapping) == sorted(mapping)
+
+
+def test_a_building_belongs_to_the_neighborhood_most_of_its_tenants_have(city):
+    nb = {f["properties"]["id"]: f["properties"]["nb"] for f in city["features"]}
+    assert nb == {"b1": "mission", "b2": "castro-upper-market", "b3": "mission",
+                  "b4": "castro-upper-market"}
+    # all of b1 is in mission.json, its Noe Valley tenant included; Noe Valley has no file or entry
+    assert [t["name"] for t in city["timeline_files"]["mission"]["b1"]] == [
+        "Holdings LLC", "Cafe One", "Noe Shop"]
+    assert "noe-valley" not in city["timeline_files"]
+    assert "Noe Valley" not in [n["name"] for n in city["neighborhoods"]]
+
+
+def test_timeline_files_are_one_building_per_line_with_the_tenants_of_the_contract(city):
+    text = (city["dir"] / "timelines" / "mission.json").read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert lines[0] == "{" and lines[-1] == "}" and text.endswith("}\n")
+    assert [line.split(":", 1)[0] for line in lines[1:-1]] == ['"b1"', '"b3"']
+    for tenants in city["timelines"].values():
+        assert all(list(t) == TENANT_KEYS for t in tenants)
+
+
+def test_features_carry_nb_cx_cy_after_the_year_codes_one_per_line(city):
+    assert [f["properties"]["id"] for f in city["features"]] == ["b1", "b2", "b3", "b4"]
+    expected_center = {"b1": (-122.4199, 37.7601), "b2": (-122.4189, 37.7601),
+                       "b3": (-122.4179, 37.7601), "b4": (-122.4169, 37.7601)}
+    for feature in city["features"]:
+        props = feature["properties"]
+        assert list(props)[-3:] == ["nb", "cx", "cy"]
+        assert (props["cx"], props["cy"]) == expected_center[props["id"]]
+        assert props["n"] == len(city["timelines"][props["id"]])
+        assert all(f"y{y}" in props and f"s{y}" in props for y in range(2014, 2027))
+        assert feature["geometry"]["type"] == "Polygon"
+    lines = (city["dir"] / "buildings.geojsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4 and all(json.loads(line)["type"] == "Feature" for line in lines)
+
+
+def test_year_codes_ignore_the_neighborhood_of_the_tenants(city):
+    props = props_by_id(city)["b1"]
+    assert nonzero(codes(props)) == {2016: 1, 2018: 1, 2019: 2, 2020: 1}
+    assert nonzero(storefront_codes(props)) == {2018: 1, 2020: 1}
+    assert props["ns"] == 2
+
+
+def test_search_has_one_row_per_building_with_an_address_sorted_by_label_then_id(city):
+    # b3 has no address, so it has no row; b1's label is its address without the unit
+    assert city["search"] == [
+        ["100 Valencia St", "b1", "mission", -122.4199, 37.7601],
+        ["2534 Mission St", "b2", "castro-upper-market", -122.4189, 37.7601],
+        ["9 B St", "b4", "castro-upper-market", -122.4169, 37.7601],
+    ]
+
+
+def test_search_json_has_no_row_for_a_building_without_a_usable_address(city):
+    assert "b3" not in {row[1] for row in city["search"]}
+    assert city["timelines"]["b3"][0]["address"] == ""
+
+
+def test_bridge_csv_keeps_its_header_and_one_row_per_tenant(city):
+    assert (city["dir"] / "bridge.csv").read_text(encoding="utf-8").splitlines()[0] == BRIDGE_HEADER
+    assert [r["uniqueid"] for r in city["bridge"]] == [f"r{n}" for n in range(1, 8)]
+    assert len(city["bridge"]) == city["meta"]["tenant_count"]
+
+
+def test_every_file_of_the_layout_is_identical_when_run_twice(tmp_path):
+    one = read_files(run_pipeline(tmp_path / "one", CITY_REGISTRY, CITY_BUILDINGS))
+    two = read_files(run_pipeline(tmp_path / "two", CITY_REGISTRY, CITY_BUILDINGS))
+    assert len(one) == len(FLAT_FILES) + 2
+    assert one == two
+
+
+def test_a_building_whose_tenants_tie_on_neighborhood_takes_the_name_that_sorts_first(tmp_path):
+    registry = [row("r1", hood="Mission"), row("r2", hood=CASTRO)]
+    parsed = make_bundle(tmp_path, registry)
+    assert props_by_id(parsed)["b1"]["nb"] == "castro-upper-market"
+    assert [n["name"] for n in parsed["neighborhoods"]] == [CASTRO]
+
+
+def test_two_neighborhood_names_with_the_same_slug_fail_the_bundle(tmp_path):
+    registry = [row("r1", hood="Castro/Upper Market"),
+                registry_row("r2", AT_B, hood="Castro Upper Market")]
+    db = run_join(tmp_path, registry, BUILDINGS)
+    with pytest.raises(ValueError) as error:
+        bundle.build(db, tmp_path / "bundle", AS_OF, OVERTURE_RELEASE, area=MISSION)
+    assert "Castro/Upper Market" in str(error.value) and "Castro Upper Market" in str(error.value)
+    assert not (tmp_path / "bundle").exists()                # nothing was written
+
+
+def test_a_building_whose_tenants_have_no_neighborhood_name_is_an_error_naming_it(tmp_path):
+    registry = [row("r1", hood="Mission"), registry_row("r2", AT_B, hood="   ")]
+    db = run_join(tmp_path, registry, BUILDINGS)
+    with pytest.raises(ValueError) as error:
+        bundle.build(db, tmp_path / "bundle", AS_OF, OVERTURE_RELEASE, area=MISSION)
+    assert "b2" in str(error.value)
+
+
+def test_a_bundle_with_no_building_is_an_error(tmp_path):
+    db = run_join(tmp_path, [registry_row("far", (-122.41, 37.765))], BUILDINGS)
+    with pytest.raises(ValueError, match="no registry row matched a building"):
+        bundle.build(db, tmp_path / "bundle", AS_OF, OVERTURE_RELEASE, area=MISSION)
+
+
+def test_command_line_reports_a_slug_collision_and_fails(tmp_path):
+    data_dir = tmp_path / "data"
+    registry = [row("r1", hood="Castro/Upper Market"),
+                registry_row("r2", AT_B, hood="Castro Upper Market")]
+    write_dataset(data_dir, registry, BUILDINGS)
+    db = tmp_path / "work.duckdb"
+    subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "join.py"), "--data-dir", str(data_dir),
+         "--db", str(db), "--as-of", "2026-12-14"], check=True, capture_output=True, text=True)
+    run = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "bundle.py"), "--db", str(db),
+         "--out", str(tmp_path / "bundle"), "--as-of", "2026-12-14",
+         "--overture-release", OVERTURE_RELEASE], capture_output=True, text=True)
+    assert run.returncode != 0
+    assert "same slug" in run.stderr and "Traceback" not in run.stderr

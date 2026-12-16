@@ -172,20 +172,39 @@ def run_pipeline(workdir, registry, buildings, places=(), as_of=AS_OF, area=MISS
 
 
 def read_bundle(out_dir):
-    """Parse the four bundle files into one dict."""
+    """Parse the bundle files of the whole-city layout into one dict.
+
+    `features` are the lines of buildings.geojsonl, `timeline_files` maps each slug to its
+    timelines/<slug>.json mapping and `timelines` merges those mappings into one {building id:
+    tenants} (a building id in two files is an error).
+    """
     out_dir = Path(out_dir)
     with open(out_dir / "bridge.csv", newline="", encoding="utf-8") as handle:
         bridge = list(csv.DictReader(handle))
+
+    def load(name):
+        return json.loads((out_dir / name).read_text(encoding="utf-8"))
+
+    timeline_files = {path.stem: json.loads(path.read_text(encoding="utf-8"))
+                      for path in sorted((out_dir / "timelines").glob("*.json"))}
+    timelines = {}
+    for slug, mapping in timeline_files.items():
+        assert not set(timelines) & set(mapping), f"{slug}.json repeats a building id"
+        timelines.update(mapping)
+    lines = (out_dir / "buildings.geojsonl").read_text(encoding="utf-8").splitlines()
     return {
-        "meta": json.loads((out_dir / "meta.json").read_text(encoding="utf-8")),
-        "geojson": json.loads((out_dir / "buildings.geojson").read_text(encoding="utf-8")),
-        "timelines": json.loads((out_dir / "timelines.json").read_text(encoding="utf-8")),
+        "meta": load("meta.json"),
+        "neighborhoods": load("neighborhoods.json"),
+        "search": load("search.json"),
+        "features": [json.loads(line) for line in lines],
+        "timeline_files": timeline_files,
+        "timelines": timelines,
         "bridge": bridge,
     }
 
 
 def props_by_id(parsed):
-    return {f["properties"]["id"]: f["properties"] for f in parsed["geojson"]["features"]}
+    return {f["properties"]["id"]: f["properties"] for f in parsed["features"]}
 
 
 def codes(props, first=2014, last=2026):
