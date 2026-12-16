@@ -174,6 +174,12 @@ async function pick(label: 'pick b1' | 'pick b2') {
   await waitFor(() => expect(screen.queryByText('Loading businesses…')).not.toBeInTheDocument());
 }
 
+/** Lets every answer that is on its way arrive and be handled, so a test can show a late answer changes nothing. */
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
+
 const panelOf = () => screen.getByRole('complementary', { name: 'Building details' });
 
 beforeEach(() => {
@@ -593,10 +599,7 @@ describe('App', () => {
       release('timelines/soma.json');
       expect(await within(panelOf()).findByText('Corner Cafe')).toBeInTheDocument();
       release('timelines/mission.json');
-      // Give the late answer every chance to replace the panel.
-      await act(async () => {
-        await Promise.resolve();
-      });
+      await settle();
       expect(panelOf()).toHaveTextContent('Corner Cafe');
       expect(panelOf()).not.toHaveTextContent('Foreign Cinema');
       expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b2');
@@ -608,9 +611,7 @@ describe('App', () => {
       fireEvent.click(await screen.findByText('pick b1'));
       fireEvent.click(screen.getByText('pick nothing'));
       release('timelines/mission.json');
-      await act(async () => {
-        await Promise.resolve();
-      });
+      await settle();
       expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
     });
   });
