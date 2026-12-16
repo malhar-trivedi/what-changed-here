@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import { clearTimelinesCache } from './data/useTimelines';
-import type { Meta, Neighborhood, NeighborhoodYear, Selection, Tenant } from './data/types';
+import type { Bbox, Meta, Neighborhood, NeighborhoodYear, Selection, Tenant } from './data/types';
+import type { SearchRow } from './lib/search';
 import { PLAYBACK_INTERVAL_MS } from './lib/playback';
 
 // The map is tested on its own; here it is a stand-in that shows what App passes and picks buildings on request.
@@ -18,6 +19,7 @@ vi.mock('./components/MapView', () => ({
     storefrontOnly: boolean;
     selection: Selection | null;
     onSelect: (selection: Selection | null) => void;
+    focusBounds?: { bbox: Bbox; nonce: number } | null;
   }) => (
     <div
       data-testid="map"
@@ -27,6 +29,8 @@ vi.mock('./components/MapView', () => ({
       data-selected-nb={props.selection?.nb ?? ''}
       data-tiles={props.meta.tiles.file}
       data-bbox={props.meta.bbox.join(',')}
+      data-focus-bbox={props.focusBounds?.bbox.join(',') ?? ''}
+      data-focus-nonce={props.focusBounds?.nonce ?? ''}
     >
       <button onClick={() => props.onSelect(pickable.b1!)}>pick b1</button>
       <button onClick={() => props.onSelect(pickable.b2!)}>pick b2</button>
@@ -108,10 +112,18 @@ const yearRows = (counts: Record<number, [number, number, number?, number?]>): N
     };
   });
 
-const neighborhood = (slug: string, name: string, counts: Record<number, [number, number, number?, number?]>): Neighborhood => ({
+const MISSION_BBOX: Bbox = [-122.43, 37.74, -122.4, 37.77];
+const SOMA_BBOX: Bbox = [-122.41, 37.77, -122.39, 37.79];
+
+const neighborhood = (
+  slug: string,
+  name: string,
+  counts: Record<number, [number, number, number?, number?]>,
+  bbox: Bbox = [-122.43, 37.74, -122.39, 37.79],
+): Neighborhood => ({
   slug,
   name,
-  bbox: [-122.43, 37.74, -122.39, 37.79],
+  bbox,
   buildings: 1,
   tenants: 2,
   years: yearRows(counts),
@@ -120,13 +132,20 @@ const neighborhood = (slug: string, name: string, counts: Record<number, [number
 // The Mission has Foreign Cinema (here since before the data) and Old Shop (2014 to 2019); South of Market has
 // Corner Cafe (2016) and Next Door Gym (2024).
 const neighborhoods: Neighborhood[] = [
-  neighborhood('mission', 'Mission', { 2014: [1, 0], 2019: [0, 1] }),
-  neighborhood('soma', 'South of Market', { 2016: [1, 0], 2024: [1, 0] }),
+  neighborhood('mission', 'Mission', { 2014: [1, 0], 2019: [0, 1] }, MISSION_BBOX),
+  neighborhood('soma', 'South of Market', { 2016: [1, 0], 2024: [1, 0] }, SOMA_BBOX),
+];
+
+// One row per building with an address, sorted by label.
+const searchRows: SearchRow[] = [
+  ['1 OTHER ST San Francisco CA 94110', 'b2', 'soma', -122.4, 37.78],
+  ['2534 MISSION ST San Francisco CA 94110', 'b1', 'mission', -122.4148, 37.7599],
 ];
 
 const files: Record<string, unknown> = {
   'meta.json': meta,
   'neighborhoods.json': neighborhoods,
+  'search.json': searchRows,
   'timelines/mission.json': { b1: tenants },
   'timelines/soma.json': { b2: otherTenants },
 };
@@ -807,6 +826,310 @@ describe('App', () => {
       expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
       expect(within(panel).queryByText(/non-storefront registrations? hidden/)).not.toBeInTheDocument();
       expect(within(panel).queryByTestId('tenant-note')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('neighborhood picker', () => {
+    const getPicker = () => screen.getByRole('combobox', { name: 'Neighborhood' });
+    const choose = (value: string) => fireEvent.change(getPicker(), { target: { value } });
+    const stripTitle = (year: number): string | null =>
+      screen
+        .getAllByTestId('turnover-col')
+        .find((element) => element.getAttribute('data-year') === String(year))
+        ?.getAttribute('title') ?? null;
+    const slider = () => screen.getByRole('slider', { name: 'Year' });
+    const map = () => screen.getByTestId('map');
+
+    it('starts on All of San Francisco, with the summary of the year and no request to the map', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      expect(getPicker()).toHaveValue('');
+      expect(screen.getByText('All of San Francisco, 2020: 0 registered, 0 closed')).toBeInTheDocument();
+      expect(map()).toHaveAttribute('data-focus-bbox', '');
+      expect(map()).toHaveAttribute('data-focus-nonce', '');
+    });
+
+    it('lists the neighborhoods of neighborhoods.json after All of San Francisco', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      expect(within(getPicker()).getAllByRole('option').map((option) => option.textContent)).toEqual([
+        'All of San Francisco',
+        'Mission',
+        'South of Market',
+      ]);
+    });
+
+    it('scopes the strip, the slider text and the summary to the chosen neighborhood', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.change(slider(), { target: { value: '2016' } });
+      expect(stripTitle(2016)).toBe('2016: 1 registered, 0 closed');
+      expect(screen.getByText('All of San Francisco, 2016: 1 registered, 0 closed')).toBeInTheDocument();
+
+      choose('mission');
+      expect(getPicker()).toHaveValue('mission');
+      expect(stripTitle(2016)).toBe('2016: 0 registered, 0 closed');
+      expect(stripTitle(2014)).toBe('2014: 1 registered, 0 closed');
+      expect(stripTitle(2024)).toBe('2024: 0 registered, 0 closed');
+      expect(slider()).toHaveAttribute('aria-valuetext', '2016: 0 registered, 0 closed');
+      expect(screen.getByText('Mission, 2016: 0 registered, 0 closed')).toBeInTheDocument();
+
+      choose('soma');
+      expect(stripTitle(2016)).toBe('2016: 1 registered, 0 closed');
+      expect(stripTitle(2014)).toBe('2014: 0 registered, 0 closed');
+      expect(stripTitle(2024)).toBe('2024: 1 registered, 0 closed');
+      expect(slider()).toHaveAttribute('aria-valuetext', '2016: 1 registered, 0 closed');
+      expect(screen.getByText('South of Market, 2016: 1 registered, 0 closed')).toBeInTheDocument();
+
+      choose('');
+      expect(stripTitle(2014)).toBe('2014: 1 registered, 0 closed');
+      expect(stripTitle(2024)).toBe('2024: 1 registered, 0 closed');
+      expect(screen.getByText('All of San Francisco, 2016: 1 registered, 0 closed')).toBeInTheDocument();
+    });
+
+    it('says in the summary the numbers of the strip for the selected year, as the year moves', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      choose('mission');
+      for (const [year, summary] of [
+        [2014, 'Mission, 2014: 1 registered, 0 closed'],
+        [2019, 'Mission, 2019: 0 registered, 1 closed'],
+        [2022, 'Mission, 2022: 0 registered, 0 closed'],
+      ] as const) {
+        fireEvent.change(slider(), { target: { value: String(year) } });
+        expect(screen.getByText(summary)).toBeInTheDocument();
+        expect(stripTitle(year)).toBe(summary.replace('Mission, ', ''));
+      }
+    });
+
+    describe('with the storefront switch', () => {
+      // The landlords register in 2016 in both neighborhoods: they count unless the switch is on.
+      const filteredNeighborhoods = [
+        neighborhood('mission', 'Mission', { 2014: [1, 0], 2016: [1, 0, 0, 0], 2019: [0, 1] }, MISSION_BBOX),
+        neighborhood('soma', 'South of Market', { 2016: [2, 0, 0, 0] }, SOMA_BBOX),
+      ];
+      const getSwitch = () => screen.getByRole('switch', { name: 'Storefront businesses only' });
+
+      it('counts storefronts only while it is on, in the strip and in the summary alike', async () => {
+        stubData({ overrides: { 'neighborhoods.json': filteredNeighborhoods } });
+        render(<App />);
+        await screen.findByRole('slider', { name: 'Year' });
+        fireEvent.change(slider(), { target: { value: '2016' } });
+        expect(screen.getByText('All of San Francisco, 2016: 0 registered, 0 closed')).toBeInTheDocument();
+        expect(stripTitle(2016)).toBe('2016: 0 registered, 0 closed');
+
+        fireEvent.click(getSwitch());
+        expect(screen.getByText('All of San Francisco, 2016: 3 registered, 0 closed')).toBeInTheDocument();
+        expect(stripTitle(2016)).toBe('2016: 3 registered, 0 closed');
+
+        choose('soma');
+        expect(screen.getByText('South of Market, 2016: 2 registered, 0 closed')).toBeInTheDocument();
+        expect(stripTitle(2016)).toBe('2016: 2 registered, 0 closed');
+        expect(slider()).toHaveAttribute('aria-valuetext', '2016: 2 registered, 0 closed');
+
+        fireEvent.click(getSwitch());
+        expect(screen.getByText('South of Market, 2016: 0 registered, 0 closed')).toBeInTheDocument();
+        expect(stripTitle(2016)).toBe('2016: 0 registered, 0 closed');
+      });
+    });
+
+    it('asks the map to fit the neighborhood’s bbox, and to fit again for each choice', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      choose('mission');
+      expect(map()).toHaveAttribute('data-focus-bbox', MISSION_BBOX.join(','));
+      const first = Number(map().getAttribute('data-focus-nonce'));
+
+      choose('soma');
+      expect(map()).toHaveAttribute('data-focus-bbox', SOMA_BBOX.join(','));
+      const second = Number(map().getAttribute('data-focus-nonce'));
+      expect(second).not.toBe(first);
+
+      choose('mission');
+      expect(map()).toHaveAttribute('data-focus-bbox', MISSION_BBOX.join(','));
+      expect(Number(map().getAttribute('data-focus-nonce'))).not.toBe(second);
+    });
+
+    it('fits the whole bbox of the data for All of San Francisco, with a new request', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      choose('mission');
+      const before = Number(map().getAttribute('data-focus-nonce'));
+      choose('');
+      expect(map()).toHaveAttribute('data-focus-bbox', meta.bbox.join(','));
+      expect(Number(map().getAttribute('data-focus-nonce'))).not.toBe(before);
+    });
+
+    it('does not ask for a new fit when the year or the switch changes', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      choose('mission');
+      const nonce = map().getAttribute('data-focus-nonce');
+      fireEvent.change(slider(), { target: { value: '2018' } });
+      fireEvent.click(screen.getByRole('switch', { name: 'Storefront businesses only' }));
+      expect(map()).toHaveAttribute('data-focus-nonce', nonce);
+    });
+
+    it('only scopes the strip: the selection and its panel stay as they were', async () => {
+      stubData();
+      render(<App />);
+      await pick('pick b2');
+      choose('mission');
+      expect(map()).toHaveAttribute('data-selected', 'b2');
+      expect(panelOf()).toHaveTextContent('Corner Cafe');
+      choose('');
+      expect(map()).toHaveAttribute('data-selected', 'b2');
+      expect(panelOf()).toHaveTextContent('Corner Cafe');
+    });
+
+    it('fetches nothing when a neighborhood is chosen', async () => {
+      const { fetchMock } = stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      const calls = fetchMock.mock.calls.length;
+      choose('mission');
+      choose('');
+      expect(fetchMock.mock.calls.length).toBe(calls);
+    });
+  });
+
+  describe('address search', () => {
+    const getSearch = () => screen.getByRole('combobox', { name: 'Search address' });
+    const typeInSearch = (text: string) => fireEvent.change(getSearch(), { target: { value: text } });
+
+    it('fetches search.json on the first focus of the box, and not before', async () => {
+      const { fetched } = stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      await settle();
+      expect(fetched('search.json')).toBe(0);
+      fireEvent.focus(getSearch());
+      await waitFor(() => expect(fetched('search.json')).toBe(1));
+      fireEvent.blur(getSearch());
+      fireEvent.focus(getSearch());
+      await settle();
+      expect(fetched('search.json')).toBe(1);
+    });
+
+    it('finds a building by address, and choosing it makes it the selection and opens its panel', async () => {
+      const { fetched } = stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.focus(getSearch());
+      typeInSearch('2534 mis');
+      const option = await screen.findByRole('option', { name: '2534 MISSION ST San Francisco CA 94110' });
+      fireEvent.click(option);
+
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b1');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected-nb', 'mission');
+      expect(getSearch()).toHaveValue('2534 MISSION ST San Francisco CA 94110');
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(await within(panelOf()).findByText('Foreign Cinema')).toBeInTheDocument();
+      expect(panelOf()).toHaveTextContent('2534 MISSION ST San Francisco CA 94110');
+      expect(fetched('timelines/mission.json')).toBe(1);
+      expect(screen.queryByTestId('map-hint')).not.toBeInTheDocument();
+    });
+
+    it('selects with the keyboard too, and a building of another neighborhood loads that neighborhood', async () => {
+      const { fetched } = stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.focus(getSearch());
+      typeInSearch('other');
+      await screen.findByRole('option', { name: '1 OTHER ST San Francisco CA 94110' });
+      fireEvent.keyDown(getSearch(), { key: 'ArrowDown' });
+      fireEvent.keyDown(getSearch(), { key: 'Enter' });
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b2');
+      expect(await within(panelOf()).findByText('Corner Cafe')).toBeInTheDocument();
+      expect(fetched('timelines/soma.json')).toBe(1);
+      expect(fetched('timelines/mission.json')).toBe(0);
+    });
+
+    it('leaves the neighborhood picker alone when the building is outside the chosen neighborhood', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.change(screen.getByRole('combobox', { name: 'Neighborhood' }), { target: { value: 'soma' } });
+      const nonce = screen.getByTestId('map').getAttribute('data-focus-nonce');
+      fireEvent.focus(getSearch());
+      typeInSearch('2534');
+      fireEvent.click(await screen.findByRole('option', { name: /2534 MISSION ST/ }));
+
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b1');
+      expect(screen.getByRole('combobox', { name: 'Neighborhood' })).toHaveValue('soma');
+      expect(screen.getByText('South of Market, 2020: 0 registered, 0 closed')).toBeInTheDocument();
+      expect(screen.getByTestId('map')).toHaveAttribute('data-focus-nonce', nonce);
+    });
+
+    it('says Search is unavailable. with a Retry that loads the index again', async () => {
+      const { fetched } = stubData({ failures: { 'search.json': 1 } });
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.focus(getSearch());
+      typeInSearch('mis');
+      expect(await screen.findByText('Search is unavailable.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByRole('option', { name: /2534 MISSION ST/ })).toBeInTheDocument();
+      expect(fetched('search.json')).toBe(2);
+    });
+
+    it('closes its open list on Escape before it closes the building panel', async () => {
+      stubData();
+      render(<App />);
+      await pick('pick b1');
+      fireEvent.focus(getSearch());
+      typeInSearch('other');
+      await screen.findByRole('option', { name: /1 OTHER ST/ });
+      fireEvent.keyDown(getSearch(), { key: 'Escape' });
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(panelOf()).toBeInTheDocument();
+      fireEvent.keyDown(getSearch(), { key: 'Escape' });
+      expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('top left column', () => {
+    it('holds the search box, the neighborhood picker and the hint, in that order, in one container', async () => {
+      stubData();
+      const { container } = render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      const column = container.querySelector('.top-left');
+      if (!column) throw new Error('no .top-left container');
+      expect(Array.from(column.children).map((child) => child.className)).toEqual([
+        'address-search',
+        'neighborhood-picker',
+        'map-hint',
+      ]);
+      expect(within(column as HTMLElement).getByRole('combobox', { name: 'Search address' })).toBeInTheDocument();
+      expect(within(column as HTMLElement).getByRole('combobox', { name: 'Neighborhood' })).toBeInTheDocument();
+      expect(within(column as HTMLElement).getByTestId('map-hint')).toHaveTextContent(
+        'Click a building to see who was registered there.',
+      );
+    });
+
+    it('keeps the title chip outside the column, before it', async () => {
+      stubData();
+      const { container } = render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      const column = container.querySelector('.top-left')!;
+      const title = screen.getByRole('heading', { name: 'What Changed Here' });
+      expect(column).not.toContainElement(title);
+      expect(title.compareDocumentPosition(column) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('leaves the search box and the picker in the column when the hint goes away', async () => {
+      stubData();
+      const { container } = render(<App />);
+      await pick('pick b1');
+      const column = container.querySelector('.top-left')!;
+      expect(Array.from(column.children).map((child) => child.className)).toEqual(['address-search', 'neighborhood-picker']);
     });
   });
 });

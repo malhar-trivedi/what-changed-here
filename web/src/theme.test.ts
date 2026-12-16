@@ -134,3 +134,104 @@ describe('hidden-registrations note', () => {
     expect(button).toMatch(/text-decoration:\s*underline;/);
   });
 });
+
+describe('top left column', () => {
+  // The address search, the neighborhood picker and the hint share one column under the title chip. CSS cannot be
+  // laid out in jsdom, so this pins the numbers the layout was worked out with; how it looks is checked in a browser.
+  const blocksOf = (query: string): string =>
+    [...css.matchAll(new RegExp(`@media \\(${query}\\) \\{([\\s\\S]*?)\\n\\}`, 'g'))].map((match) => match[1] ?? '').join('\n');
+  const desktop = blocksOf('min-width: 640px');
+  const phone = blocksOf('max-width: 639px');
+  /** The declarations of the first rule in `source` whose selector is exactly `selector`. */
+  const declarations = (source: string, selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/, /g, ',\\s*');
+    return new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]*)\\}`).exec(source)?.[1] ?? '';
+  };
+
+  it('is 280 px wide and sits under the title chip, as a column, on wide screens', () => {
+    const column = declarations(desktop, '.top-left');
+    expect(column).toMatch(/position:\s*absolute/);
+    expect(column).toMatch(/top:\s*56px/);
+    expect(column).toMatch(/left:\s*12px/);
+    expect(column).toMatch(/width:\s*280px/);
+    expect(column).toMatch(/display:\s*flex/);
+    expect(column).toMatch(/flex-direction:\s*column/);
+  });
+
+  it('stacks above the legend, so the open list covers it rather than hiding behind it', () => {
+    expect(declarations(desktop, '.top-left')).toMatch(/z-index:\s*3/);
+    expect(declarations(css, '.legend')).toMatch(/z-index:\s*1/);
+  });
+
+  it('leaves the empty parts of the column to the map, and takes the pointer only where there is a control', () => {
+    expect(declarations(desktop, '.top-left')).toMatch(/pointer-events:\s*none/);
+    expect(declarations(desktop, '.address-search, .neighborhood-picker')).toMatch(/pointer-events:\s*auto/);
+  });
+
+  it('puts the hint in the flow of the column, below the picker', () => {
+    expect(declarations(desktop, '.top-left .map-hint')).toMatch(/position:\s*static/);
+  });
+
+  it('adds nothing to the phone blocks', () => {
+    expect(phone.length).toBeGreaterThan(0);
+    expect(phone).not.toMatch(/top-left|address-|neighborhood-/);
+  });
+
+  it('gives the search box and the picker 44 px high pills in the theme colors', () => {
+    for (const selector of ['.address-input', '.neighborhood-select']) {
+      const rule = declarations(css, selector);
+      expect(rule, selector).toMatch(/min-height:\s*44px/);
+      expect(rule, selector).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+      expect(rule, selector).toMatch(/width:\s*100%/);
+    }
+    // The box takes its text color from the shared surface rule (tested below); the select sets its own.
+    expect(declarations(css, '.neighborhood-select')).toMatch(/color:\s*var\(--ink\)/);
+  });
+
+  it('draws the select itself, so it is a pill and not the system control', () => {
+    const rule = declarations(css, '.neighborhood-select');
+    expect(rule).toMatch(/appearance:\s*none/);
+    expect(rule).toMatch(/color-scheme:\s*dark/);
+  });
+
+  it('is a dark floating surface, like the panels: the box, the list and the picker', () => {
+    const group = /(\.app-title,[^{]*)\{/.exec(css)?.[1] ?? '';
+    for (const selector of ['.address-input', '.address-list', '.neighborhood-picker']) expect(group).toContain(selector);
+  });
+
+  it('opens the list below the box, over what is under it', () => {
+    expect(declarations(css, '.address-search')).toMatch(/position:\s*relative/);
+    const list = declarations(css, '.address-list');
+    expect(list).toMatch(/position:\s*absolute/);
+    expect(list).toMatch(/top:\s*calc\(100% \+ \d+px\)/);
+    expect(list).toMatch(/z-index:\s*1/);
+    expect(list).toMatch(/max-height:/);
+    expect(list).toMatch(/overflow-y:\s*auto/);
+    // Opaque, because it opens over the picker.
+    expect(list).toMatch(/background:\s*var\(--panel-solid\)/);
+  });
+
+  it('keeps the open list above the hint, which is a flex item with a z-index of its own', () => {
+    // A flex item's z-index counts even when it is not positioned, so the hint (z-index 1) would paint over the list.
+    const box = declarations(css, '.address-search');
+    const boxLevel = Number(/z-index:\s*(\d+)/.exec(box)?.[1]);
+    const hintLevel = Number(/z-index:\s*(\d+)/.exec(declarations(css, '.map-hint'))?.[1]);
+    expect(boxLevel).toBeGreaterThan(hintLevel);
+  });
+
+  it('marks the active option with more than a shade, in the accent color', () => {
+    expect(declarations(css, ".address-option[aria-selected='true']")).toMatch(/var\(--accent\)/);
+  });
+
+  it('mutes the summary line, which sits on the picker’s dark surface', () => {
+    const rule = declarations(css, '.neighborhood-summary');
+    expect(rule).toMatch(/color:\s*var\(--muted\)/);
+    expect(rule).toMatch(/font-size:\s*12px/);
+  });
+
+  it('gives the Retry button a 44 px hit area in the accent color', () => {
+    const rule = declarations(css, '.address-retry-button');
+    expect(rule).toMatch(/min-height:\s*44px/);
+    expect(rule).toMatch(/color:\s*var\(--accent\)/);
+  });
+});

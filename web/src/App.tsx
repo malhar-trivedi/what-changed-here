@@ -1,13 +1,16 @@
 import { useCallback, useMemo, useState } from 'react';
+import { AddressSearch } from './components/AddressSearch';
 import { BuildingPanel } from './components/BuildingPanel';
 import { Footer } from './components/Footer';
 import { Legend } from './components/Legend';
-import { MapView } from './components/MapView';
+import { MapView, type FocusBounds } from './components/MapView';
+import { NeighborhoodPicker } from './components/NeighborhoodPicker';
 import { TurnoverStrip } from './components/TurnoverStrip';
 import { YearSlider } from './components/YearSlider';
 import type { Bundle } from './data/load';
 import type { Selection, Tenant } from './data/types';
 import { useBundle } from './data/useBundle';
+import { useSearchIndex } from './data/useSearchIndex';
 import { useTimelines } from './data/useTimelines';
 import { turnoverFromNeighborhoods, turnoverSummary } from './lib/turnover';
 import { usePlayback } from './lib/usePlayback';
@@ -51,11 +54,25 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
     setSelection(next);
     if (next !== null) setEverSelected(true);
   }, []);
+  // The picker scopes the strip and the summary to one neighborhood (a slug), or to the whole city (null). It never
+  // follows the selection: a building found elsewhere leaves the scope as it is.
+  const [scope, setScope] = useState<string | null>(null);
+  // Each choice asks the map to show that area; the nonce makes choosing the same area again a new request.
+  const [focusBounds, setFocusBounds] = useState<FocusBounds | null>(null);
+  const handleScopeChange = useCallback(
+    (next: string | null) => {
+      setScope(next);
+      const bbox = next === null ? meta.bbox : neighborhoods.find(({ slug }) => slug === next)?.bbox;
+      if (bbox) setFocusBounds((previous) => ({ bbox, nonce: (previous?.nonce ?? 0) + 1 }));
+    },
+    [meta.bbox, neighborhoods],
+  );
+  const searchIndex = useSearchIndex();
   // The businesses of the selected building's neighborhood load on demand; the strip needs none of them.
   const { status: timelinesStatus, timelines, retry } = useTimelines(selection?.nb ?? null);
   const turnover = useMemo(
-    () => turnoverFromNeighborhoods(neighborhoods, null, storefrontOnly),
-    [neighborhoods, storefrontOnly],
+    () => turnoverFromNeighborhoods(neighborhoods, scope, storefrontOnly),
+    [neighborhoods, scope, storefrontOnly],
   );
   // The strip is mouse-only and hidden from screen readers, so the slider says the selected year's counts itself.
   const selectedRow = turnover.find((row) => row.year === year);
@@ -78,13 +95,24 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
         storefrontOnly={storefrontOnly}
         selection={selection}
         onSelect={handleSelect}
+        focusBounds={focusBounds}
       />
       <h1 className="app-title">What Changed Here</h1>
-      {!everSelected && (
-        <p className="map-hint" role="note" data-testid="map-hint">
-          Click a building to see who was registered there.
-        </p>
-      )}
+      <div className="top-left">
+        <AddressSearch index={searchIndex} onSelect={handleSelect} />
+        <NeighborhoodPicker
+          neighborhoods={neighborhoods}
+          scope={scope}
+          year={year}
+          storefrontOnly={storefrontOnly}
+          onChange={handleScopeChange}
+        />
+        {!everSelected && (
+          <p className="map-hint" role="note" data-testid="map-hint">
+            Click a building to see who was registered there.
+          </p>
+        )}
+      </div>
       <Legend
         year={year}
         area={meta.area}
