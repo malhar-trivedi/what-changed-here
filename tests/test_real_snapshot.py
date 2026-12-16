@@ -1,5 +1,6 @@
 """Integration test: the whole pipeline on the real Mission snapshot in data/."""
 import re
+import shutil
 from collections import Counter
 from pathlib import Path
 
@@ -7,7 +8,8 @@ import pytest
 
 import bundle
 import join
-from helpers import AS_OF, OVERTURE_RELEASE, read_bundle
+from areas import get_area
+from helpers import AS_OF, MISSION, OVERTURE_RELEASE, read_bundle
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 SNAPSHOT_FILES = ["registry.csv", "mission_buildings.parquet", "mission_places.parquet"]
@@ -22,8 +24,30 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(scope="module")
 def real(tmp_path_factory):
     work = tmp_path_factory.mktemp("real")
-    join.run(DATA_DIR, work / "work.duckdb", AS_OF)
-    bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE, ADDRESSES)
+    join.run(DATA_DIR, work / "work.duckdb", AS_OF, MISSION)
+    bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE, ADDRESSES,
+                 area=MISSION)
+    return read_bundle(work / "bundle")
+
+
+@pytest.fixture(scope="module")
+def real_city(tmp_path_factory):
+    """The city area on throwaway copies of the Mission files named sf_*.parquet.
+
+    This proves the pipeline runs end to end under the san-francisco area and its file names (the
+    registry is the real one, linked rather than copied), not that the data covers the city.
+    """
+    area = get_area("san-francisco")
+    work = tmp_path_factory.mktemp("real_city")
+    data = work / "data"
+    data.mkdir()
+    (data / "registry.csv").symlink_to(DATA_DIR / "registry.csv")
+    for theme in ("buildings", "places", "addresses"):
+        if MISSION.data_file(DATA_DIR, theme).exists():     # addresses are optional, as in `real`
+            shutil.copy(MISSION.data_file(DATA_DIR, theme), area.data_file(data, theme))
+    join.run(data, work / "work.duckdb", AS_OF, area)
+    bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE,
+                 area.data_file(data, "addresses"), area=area)
     return read_bundle(work / "bundle")
 
 
@@ -47,6 +71,16 @@ def test_meta_json_fields(real):
     assert 24500 <= meta["tenant_count"] <= 25104        # feasibility matched 24,829
     assert meta["building_count"] == len(real["geojson"]["features"]) == len(real["timelines"])
     assert meta["tenant_count"] == sum(len(v) for v in real["timelines"].values())
+
+
+def test_the_city_area_runs_end_to_end_and_keeps_every_mission_match(real, real_city):
+    assert real_city["meta"]["area"] == "san-francisco"
+    # The Mission box lies inside the city box, so the city scope holds every Mission row, and a
+    # row's building and place links do not depend on the other rows.
+    assert real_city["meta"]["building_count"] >= real["meta"]["building_count"]
+    assert real_city["meta"]["tenant_count"] >= real["meta"]["tenant_count"]
+    city_rows = {r["uniqueid"]: r for r in real_city["bridge"]}
+    assert all(city_rows.get(r["uniqueid"]) == r for r in real["bridge"])
 
 
 def test_every_feature_has_n_and_all_year_codes(real):

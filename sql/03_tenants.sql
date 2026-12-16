@@ -1,5 +1,5 @@
 -- One row per registry row matched to a building, with the tenant fields of the bundle contract
--- (docs/bundle-contract.md). Needs mission, reg_building, reg_place and places from 02_join.sql.
+-- (docs/bundle-contract.md). Needs scope, reg_building, reg_place and places from 02_join.sql.
 --   name:   dba_name; if blank or N/A the owner name; if that is blank too, '(unnamed)'
 --   status: closed_unknown when administratively closed (end is then null), closed when the row
 --           has an end date on or before the as-of date, else open
@@ -71,7 +71,7 @@ base AS (
     CASE WHEN lower(trim(m.lic_desc)) NOT IN ('', 'multiple') THEN lower(trim(m.lic_desc)) END
       AS license_text,
     nullif(trim(m.naics), '') AS naics_code
-  FROM mission m
+  FROM scope m
   JOIN reg_building rb USING (uniqueid)
   LEFT JOIN reg_place rp USING (uniqueid)
   LEFT JOIN places p ON p.id = rp.place_gers_id

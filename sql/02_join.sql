@@ -1,5 +1,6 @@
 -- Building and place matching (feasibility.sql Steps 3 to 5), same thresholds.
--- Parameters: $buildings_parquet, $places_parquet. Needs the registry table from 01_registry.sql.
+-- Parameters: $buildings_parquet, $places_parquet, and $xmin, $ymin, $xmax, $ymax (the bounding
+-- box of the area, scripts/areas.py). Needs the registry table from 01_registry.sql.
 -- Distances in the matching are in degrees, as in the feasibility run; dist_m is the same
 -- distance in meters (UTM zone 10N), kept for bridge.csv.
 CREATE OR REPLACE TABLE buildings AS
@@ -10,9 +11,10 @@ SELECT id, names.primary AS name, confidence, operating_status, basic_category,
        addresses[1].freeform AS address, geometry AS geom
 FROM read_parquet($places_parquet);
 
-CREATE OR REPLACE TABLE mission AS
+-- The registry rows inside the area.
+CREATE OR REPLACE TABLE scope AS
 SELECT * FROM registry
-WHERE ST_Within(geom, ST_MakeEnvelope(-122.428, 37.747, -122.403, 37.770));
+WHERE ST_Within(geom, ST_MakeEnvelope($xmin, $ymin, $xmax, $ymax));
 
 -- Nearest building within 0.00015 degrees (about 15 m). Ties are broken by building id.
 CREATE OR REPLACE TABLE reg_building AS
@@ -22,7 +24,7 @@ WITH nearest AS (
            row_number() OVER (
              PARTITION BY m.uniqueid ORDER BY ST_Distance(b.geom, m.geom), b.id
            ) AS rn
-    FROM mission m JOIN buildings b ON ST_DWithin(b.geom, m.geom, 0.00015)
+    FROM scope m JOIN buildings b ON ST_DWithin(b.geom, m.geom, 0.00015)
   ) WHERE rn = 1
 )
 SELECT n.uniqueid, n.building_gers_id, n.dist,
@@ -33,7 +35,7 @@ SELECT n.uniqueid, n.building_gers_id, n.dist,
        CASE WHEN n.dist = 0 THEN 'building_inside' ELSE 'building_nearest_15m' END AS match_method
 FROM nearest n
 JOIN buildings b ON b.id = n.building_gers_id
-JOIN mission m USING (uniqueid);
+JOIN scope m USING (uniqueid);
 
 -- Place link for open rows only: places within 0.0008 degrees, best Jaro-Winkler score wins, ties
 -- are broken by place id. Place link checks (docs/bundle-contract.md): a candidate counts only
@@ -46,7 +48,7 @@ WITH candidates AS (
   SELECT m.uniqueid, m.dba_name, p.id AS place_gers_id, p.name AS place_name,
          jaro_winkler_similarity(lower(m.dba_name), lower(p.name)) AS score,
          m.address AS registry_address, p.address AS place_address
-  FROM mission m JOIN places p ON ST_DWithin(m.geom, p.geom, 0.0008)
+  FROM scope m JOIN places p ON ST_DWithin(m.geom, p.geom, 0.0008)
   WHERE m.end_date IS NULL AND NOT m.admin_closed
 ),
 checked AS (

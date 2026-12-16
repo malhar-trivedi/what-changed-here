@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 import bundle
+from areas import get_area
 from helpers import (
-    AS_OF, OVERTURE_RELEASE, SIZE, cell, center, codes, place_row, props_by_id, read_bundle,
-    registry_row, run_join, run_pipeline, square_wkt, write_addresses, write_dataset,
+    AS_OF, MISSION, OVERTURE_RELEASE, SIZE, cell, center, codes, place_row, props_by_id,
+    read_bundle, registry_row, run_join, run_pipeline, square_wkt, write_addresses, write_dataset,
 )
 
 REPO = Path(__file__).resolve().parent.parent
@@ -243,6 +244,14 @@ def test_geojson_is_a_feature_collection_with_the_property_order_of_the_contract
 
 # ---- meta.json ------------------------------------------------------------------------------
 
+def test_meta_area_is_the_name_of_the_area_given(tmp_path):
+    san_francisco = get_area("san-francisco")
+    parsed = read_bundle(run_pipeline(tmp_path, [row("r1")], BUILDINGS, area=san_francisco))
+    assert parsed["meta"]["area"] == "san-francisco"
+    other = read_bundle(run_pipeline(tmp_path / "mission", [row("r1")], BUILDINGS, area=MISSION))
+    assert other["meta"]["area"] == "mission"
+
+
 def test_meta_json_fields_and_counts(tmp_path):
     registry = [row("a1"), row("a2"), registry_row("b1", AT_B)]
     parsed = make_bundle(tmp_path, registry, BUILDINGS)
@@ -468,7 +477,8 @@ def bundle_each_over_one_join(tmp_path, registry, addresses_by_name):
     """Join once, then write one bundle per (directory name -> addresses argument)."""
     db = run_join(tmp_path, registry, BUILDINGS)
     for name, addresses in addresses_by_name.items():
-        bundle.build(db, tmp_path / name, AS_OF, OVERTURE_RELEASE, addresses=addresses)
+        bundle.build(db, tmp_path / name, AS_OF, OVERTURE_RELEASE, addresses=addresses,
+                     area=MISSION)
     return {name: tmp_path / name for name in addresses_by_name}
 
 
@@ -570,6 +580,34 @@ def test_output_is_identical_when_run_twice(tmp_path):
     first = read_files(run_pipeline(tmp_path / "one", registry, buildings, places))
     second = read_files(run_pipeline(tmp_path / "two", registry, buildings, places))
     assert first == second
+
+
+def test_command_line_area_option_names_the_area_in_meta_json(tmp_path):
+    registry, buildings, places = sample_dataset()
+    san_francisco = get_area("san-francisco")
+    data_dir = tmp_path / "data"
+    write_dataset(data_dir, registry, buildings, places, san_francisco)   # sf_*.parquet
+    db, out = tmp_path / "work.duckdb", tmp_path / "bundle"
+    subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "join.py"), "--data-dir", str(data_dir),
+         "--db", str(db), "--as-of", "2026-12-14", "--area", "san-francisco"],
+        check=True, capture_output=True, text=True)
+    subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "bundle.py"), "--db", str(db), "--out", str(out),
+         "--as-of", "2026-12-14", "--overture-release", OVERTURE_RELEASE,
+         "--area", "san-francisco"],
+        check=True, capture_output=True, text=True)
+    assert read_bundle(out)["meta"]["area"] == "san-francisco"
+
+
+def test_the_city_area_changes_nothing_but_meta_area_for_mission_data(tmp_path):
+    registry, buildings, places = sample_dataset()
+    mission = read_files(run_pipeline(tmp_path / "m", registry, buildings, places, area=MISSION))
+    city = read_files(run_pipeline(tmp_path / "c", registry, buildings, places,
+                                   area=get_area("san-francisco")))
+    for name in ("buildings.geojson", "timelines.json", "bridge.csv"):
+        assert city[name] == mission[name], name
+    assert city["meta.json"] == mission["meta.json"].replace(b'"mission"', b'"san-francisco"')
 
 
 def test_command_line_scripts_write_the_four_files_identically_on_every_run(tmp_path):

@@ -2,7 +2,9 @@
 
     python scripts/bundle.py --db build/work.duckdb --out build/bundle \\
         --as-of 2026-12-14 --overture-release 2026-11-18.0 \\
-        --addresses data/mission_addresses.parquet
+        --addresses data/mission_addresses.parquet [--area mission|san-francisco]
+
+`--area` (default mission) is the area scripts/join.py was run for; it names the area in meta.json.
 
 Writes meta.json, buildings.geojson, timelines.json and bridge.csv. The output depends only on the
 database, the addresses file and the arguments, so repeated runs give identical bytes. Without
@@ -20,8 +22,8 @@ from pathlib import Path
 import duckdb
 
 from address_check import address_check_rows, load_address_points
+from areas import AREAS, DEFAULT_AREA, get_area
 
-AREA = "mission"
 FIRST_YEAR = 2014
 CLOSED_UNKNOWN = "closed_unknown"
 BRIDGE_COLUMNS = ["uniqueid", "building_gers_id", "place_gers_id", "match_method", "score",
@@ -118,8 +120,8 @@ def bridge_rows(con, checks):
     return rows
 
 
-def build(db_path, out_dir, as_of, overture_release, addresses=None):
-    """Write the four bundle files into `out_dir`. Returns the meta dict.
+def build(db_path, out_dir, as_of, overture_release, addresses=None, *, area):
+    """Write the four bundle files into `out_dir` for `area`. Returns the meta dict.
 
     `addresses` is the Overture addresses parquet file for the address check. When it is None or
     the file does not exist, the address_check column of bridge.csv is empty.
@@ -153,7 +155,7 @@ def build(db_path, out_dir, as_of, overture_release, addresses=None):
         timelines.append(f"{to_json(building)}:{to_json(public)}")
 
     meta = {
-        "area": AREA,
+        "area": area.name,
         "registry_as_of": as_of.isoformat(),
         "overture_release": overture_release,
         "first_year": FIRST_YEAR,
@@ -180,13 +182,15 @@ def main(argv=None):
     parser.add_argument("--as-of", type=date.fromisoformat, required=True,
                         help="registry download date, YYYY-MM-DD")
     parser.add_argument("--overture-release", required=True)
+    parser.add_argument("--area", choices=list(AREAS), default=DEFAULT_AREA)
     parser.add_argument("--addresses", type=Path,
                         help="Overture addresses parquet file for the address check of bridge.csv")
     args = parser.parse_args(argv)
     if args.addresses is not None and not args.addresses.exists():
         print(f"{args.addresses} not found: address_check is left empty in bridge.csv",
               file=sys.stderr)
-    build(args.db, args.out, args.as_of, args.overture_release, args.addresses)
+    build(args.db, args.out, args.as_of, args.overture_release, args.addresses,
+          area=get_area(args.area))
     return 0
 
 
