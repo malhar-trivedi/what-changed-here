@@ -103,4 +103,50 @@ describe('sample data generator', () => {
     expect(lists.some((tenants) => tenants[0]?.address === '' && tenants.some((t) => t.address !== ''))).toBe(true);
     expect(lists.some((tenants) => tenants.every((t) => t.address === ''))).toBe(true);
   });
+
+  describe('storefront fields', () => {
+    const tenants = Object.values(timelines).flat();
+
+    it('gives every tenant a storefront flag and a place status', () => {
+      for (const tenant of tenants) {
+        expect(typeof tenant.storefront).toBe('boolean');
+        expect(tenant).toHaveProperty('place_status');
+      }
+    });
+
+    it('has storefronts and non-storefronts, and a building made only of non-storefronts', () => {
+      expect(tenants.some((tenant) => tenant.storefront === true)).toBe(true);
+      expect(tenants.some((tenant) => tenant.storefront === false)).toBe(true);
+      expect(features.some((feature) => feature.properties.ns === 0)).toBe(true);
+      expect(features.some((feature) => (feature.properties.ns ?? 0) > 0 && feature.properties.ns !== feature.properties.n)).toBe(true);
+    });
+
+    it('links a place to exactly the tenants that have a category, and never to a non-storefront', () => {
+      for (const tenant of tenants) {
+        expect(tenant.place !== null).toBe(tenant.category !== null);
+        if (tenant.place !== null) expect(tenant.storefront).toBe(true);
+      }
+    });
+
+    it('has an open tenant whose place is permanently closed, a closed one, an open place and a place without status', () => {
+      const statuses = (status: string) => tenants.filter((tenant) => tenant.status === status);
+      expect(statuses('open').some((tenant) => tenant.place_status === 'permanently_closed')).toBe(true);
+      expect(statuses('closed').some((tenant) => tenant.place_status === 'permanently_closed')).toBe(true);
+      expect(tenants.some((tenant) => tenant.place !== null && tenant.place_status === 'open')).toBe(true);
+      expect(tenants.some((tenant) => tenant.place !== null && tenant.place_status === null)).toBe(true);
+    });
+
+    it('has years where the storefront code differs from the all-registrations code, and years where they agree', () => {
+      const pairs = features.flatMap(({ properties }) =>
+        years.map((year) => [properties[`s${year}`], properties[`y${year}`]] as const),
+      );
+      expect(pairs.some(([storefrontCode, code]) => storefrontCode !== code)).toBe(true);
+      expect(pairs.some(([storefrontCode, code]) => storefrontCode === code && code !== 0)).toBe(true);
+      // Every storefront code is one of the four, and none has a bit the all-registrations code lacks.
+      for (const [storefrontCode, code] of pairs) {
+        expect([0, 1, 2, 3]).toContain(storefrontCode);
+        expect((storefrontCode ?? 0) & ~(code ?? 0)).toBe(0);
+      }
+    });
+  });
 });

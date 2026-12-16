@@ -10,6 +10,7 @@ const isString = (value: unknown): value is string => typeof value === 'string';
 const isNullOr = (check: (value: unknown) => boolean) => (value: unknown) => value === null || check(value);
 
 const TENANT_STATUSES: readonly unknown[] = ['open', 'closed', 'closed_unknown'];
+const PLACE_STATUSES: readonly unknown[] = ['open', 'permanently_closed'];
 
 export function isMeta(value: unknown): value is Meta {
   return (
@@ -51,7 +52,10 @@ function isTenant(value: unknown): value is Tenant {
     TENANT_STATUSES.includes(value.status) &&
     isNullOr(isString)(value.category) &&
     isNullOr(isString)(value.type) &&
-    isNullOr(isString)(value.place)
+    isNullOr(isString)(value.place) &&
+    // The M3 fields are optional here, so the app still reads data from before they existed.
+    (value.storefront === undefined || typeof value.storefront === 'boolean') &&
+    (value.place_status === undefined || value.place_status === null || PLACE_STATUSES.includes(value.place_status))
   );
 }
 

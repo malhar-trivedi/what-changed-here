@@ -1,4 +1,5 @@
 """The bundle step: year codes, timelines, buildings.geojson, meta.json and bridge.csv."""
+import random
 import re
 import subprocess
 import sys
@@ -7,14 +8,20 @@ from pathlib import Path
 
 import pytest
 
+import bundle
 from helpers import (
-    AS_OF, OVERTURE_RELEASE, cell, center, codes, place_row, props_by_id, read_bundle,
-    registry_row, run_pipeline, square_wkt, write_dataset,
+    AS_OF, OVERTURE_RELEASE, SIZE, cell, center, codes, place_row, props_by_id, read_bundle,
+    registry_row, run_join, run_pipeline, square_wkt, write_addresses, write_dataset,
 )
 
 REPO = Path(__file__).resolve().parent.parent
 BUNDLE_FILES = ["meta.json", "buildings.geojson", "timelines.json", "bridge.csv"]
-TENANT_KEYS = ["name", "address", "start", "end", "status", "category", "type", "place"]
+TENANT_KEYS = ["name", "address", "start", "end", "status", "category", "type", "place",
+               "storefront", "place_status"]
+BRIDGE_HEADER = ("uniqueid,building_gers_id,place_gers_id,match_method,score,distance_m,"
+                 "address_agrees,address_check")
+ADDRESS_CHECKS = {"confirmed", "adjacent", "far", "no_address_point"}
+LANDLORD = "531120"        # a NAICS code that makes a row a non-storefront
 
 AT_A = center(0, 0)
 AT_B = center(1, 0)
@@ -33,6 +40,15 @@ def row(uniqueid, **kwargs):
 def only_year(code, year, last=2026):
     """Expected codes: `code` in `year`, 0 in every other year."""
     return {y: (code if y == year else 0) for y in range(2014, last + 1)}
+
+
+def storefront_codes(props, first=2014, last=2026):
+    """The storefront-only year codes (s<year>) of one feature as a {year: code} dict."""
+    return {y: props[f"s{y}"] for y in range(first, last + 1)}
+
+
+def nonzero(code_by_year):
+    return {y: code for y, code in code_by_year.items() if code}
 
 
 # ---- year codes -----------------------------------------------------------------------------
@@ -108,10 +124,12 @@ def test_tenant_has_exactly_the_contract_keys_and_values(tmp_path):
     assert by_name["Foreign Cinema"] == {
         "name": "Foreign Cinema", "address": "2534 Mission St", "start": 1998, "end": None,
         "status": "open", "category": "restaurant", "type": "Restaurant", "place": "p1",
+        "storefront": True, "place_status": "open",
     }
     assert by_name["Laszlo"] == {
         "name": "Laszlo", "address": "2534 Mission St", "start": 2005, "end": 2013,
         "status": "closed", "category": None, "type": None, "place": None,
+        "storefront": True, "place_status": None,
     }
 
 
@@ -218,7 +236,9 @@ def test_geojson_is_a_feature_collection_with_the_property_order_of_the_contract
     parsed = make_bundle(tmp_path, [row("r1")])
     assert parsed["geojson"]["type"] == "FeatureCollection"
     [feature] = parsed["geojson"]["features"]
-    assert list(feature["properties"]) == ["id", "n"] + [f"y{y}" for y in range(2014, 2027)]
+    assert list(feature["properties"]) == (
+        ["id", "n"] + [f"y{y}" for y in range(2014, 2027)]
+        + ["ns"] + [f"s{y}" for y in range(2014, 2027)])
 
 
 # ---- meta.json ------------------------------------------------------------------------------
@@ -254,7 +274,8 @@ def test_last_year_follows_the_as_of_year(tmp_path):
     assert parsed["meta"]["last_year"] == 2024
     assert parsed["meta"]["registry_as_of"] == "2024-06-30"
     props = props_by_id(parsed)["b1"]
-    assert list(props) == ["id", "n"] + [f"y{y}" for y in range(2014, 2025)]
+    assert list(props) == (["id", "n"] + [f"y{y}" for y in range(2014, 2025)]
+                           + ["ns"] + [f"s{y}" for y in range(2014, 2025)])
     assert codes(props, last=2024) == {**{y: 0 for y in range(2014, 2025)}, 2020: 1, 2024: 1}
     tenants = {t["name"]: (t["start"], t["end"], t["status"]) for t in parsed["timelines"]["b1"]}
     assert tenants == {
@@ -262,6 +283,108 @@ def test_last_year_follows_the_as_of_year(tmp_path):
         "later_start": (None, None, "open"),
         "later_end": (2020, None, "open"),
     }
+
+
+# ---- storefront ------------------------------------------------------------------------------
+
+def test_tenants_carry_storefront_and_place_status(tmp_path):
+    registry = [
+        row("shop", dba="Foreign Cinema", address="2534 Mission St"),
+        row("landlord", dba="Holdings LLC", naics=LANDLORD),
+        row("unit", dba="Back Office", address="100 Valencia St #4"),
+        row("building", dba="2200 Bryant St Bldg"),
+        row("on_corridor", dba="Landlord On Mission", naics=LANDLORD, corridor="Mission Street"),
+        row("gone", dba="Laszlo", address="2534 Mission St"),
+    ]
+    places = [place_row("p1", AT_A, "Foreign Cinema", status="permanently_closed"),
+              place_row("p2", AT_A, "Laszlo", status=None)]
+    timeline = make_bundle(tmp_path, registry, places=places)["timelines"]["b1"]
+    assert {t["name"]: (t["storefront"], t["place_status"]) for t in timeline} == {
+        "Foreign Cinema": (True, "permanently_closed"),
+        "Holdings LLC": (False, None),
+        "Back Office": (False, None),
+        "2200 Bryant St Bldg": (False, None),
+        "Landlord On Mission": (True, None),
+        "Laszlo": (True, None),
+    }
+
+
+def test_ns_counts_the_storefront_tenants(tmp_path):
+    registry = [
+        row("a"), row("b"), row("c", naics=LANDLORD), row("d", naics=LANDLORD),
+        row("e", address="1 A St #4"),
+        registry_row("f", AT_B), registry_row("g", AT_B, naics=LANDLORD),
+    ]
+    parsed = make_bundle(tmp_path, registry, BUILDINGS)
+    props = props_by_id(parsed)
+    for building, tenants in parsed["timelines"].items():
+        assert props[building]["ns"] == sum(t["storefront"] for t in tenants)
+    assert (props["b1"]["n"], props["b1"]["ns"]) == (5, 2)
+    assert (props["b2"]["n"], props["b2"]["ns"]) == (2, 1)
+
+
+def test_storefront_and_other_arrivals_in_the_same_year_give_code_1_in_both_families(tmp_path):
+    registry = [row("shop", dba="Shop", start="2018-05-01"),
+                row("landlord", dba="Landlord", start="2018-09-01", naics=LANDLORD)]
+    props = props_by_id(make_bundle(tmp_path, registry))["b1"]
+    assert props["ns"] == 1
+    assert nonzero(codes(props)) == {2018: 1}
+    assert nonzero(storefront_codes(props)) == {2018: 1}
+
+
+def test_a_building_whose_only_tenant_is_a_non_storefront_has_all_storefront_codes_0(tmp_path):
+    registry = [row("landlord", dba="Landlord", start="2019-03-01", end="2022-04-01",
+                    naics=LANDLORD)]
+    props = props_by_id(make_bundle(tmp_path, registry))["b1"]
+    assert props["n"] == 1 and props["ns"] == 0
+    assert storefront_codes(props) == {y: 0 for y in range(2014, 2027)}
+    assert nonzero(codes(props)) == {2019: 1, 2022: 2}      # the y codes are unchanged
+
+
+def test_storefront_codes_count_only_storefront_tenants(tmp_path):
+    registry = [
+        row("shop", dba="Shop", start="2016-01-01", end="2019-06-01"),
+        row("office", dba="Office", start="2017-01-01", end="2021-06-01", address="1 A St Ste 3"),
+        row("landlord", dba="Landlord", start="2019-02-01", naics=LANDLORD),
+        row("later_shop", dba="Later Shop", start="2019-08-01"),
+    ]
+    props = props_by_id(make_bundle(tmp_path, registry))["b1"]
+    assert props["ns"] == 2
+    assert nonzero(codes(props)) == {2016: 1, 2017: 1, 2019: 3, 2021: 2}
+    assert nonzero(storefront_codes(props)) == {2016: 1, 2019: 3}
+
+
+def test_administratively_closed_storefront_rows_change_no_storefront_code(tmp_path):
+    registry = [
+        row("admin", dba="Admin", start="2018-01-01", end="2019-12-31", admin_closed=True),
+        row("normal", dba="Normal", start="2020-02-01"),
+    ]
+    props = props_by_id(make_bundle(tmp_path, registry))["b1"]
+    assert props["ns"] == 2          # both are storefront tenants, though one adds no code
+    assert nonzero(storefront_codes(props)) == {2020: 1}
+
+
+def test_storefront_codes_are_a_subset_of_the_year_codes_in_every_building_and_year(tmp_path):
+    rng = random.Random(7)                      # fixed seed: the same rows on every run
+    registry = []
+    for number in range(24):
+        start = rng.choice([None] + list(range(2012, 2027)))
+        end = rng.choice([None] + list(range(2012, 2027)))
+        registry.append(registry_row(
+            f"r{number:03d}", AT_A if number % 2 else AT_B, dba=f"Row {number}",
+            start=None if start is None else f"{start}-03-01",
+            end=None if end is None else f"{end}-09-01",
+            admin_closed=rng.random() < 0.2, naics=LANDLORD if rng.random() < 0.4 else None))
+    parsed = make_bundle(tmp_path, registry, BUILDINGS)
+    all_props = props_by_id(parsed)
+    assert len(all_props) == 2
+    for props in all_props.values():
+        assert 0 < props["ns"] < props["n"]
+        for year in range(2014, 2027):
+            assert props[f"s{year}"] & ~props[f"y{year}"] == 0, (props["id"], year)
+    # the check is not vacuous: the two families do differ somewhere
+    assert any(props[f"s{year}"] != props[f"y{year}"]
+               for props in all_props.values() for year in range(2014, 2027))
 
 
 # ---- bridge.csv -----------------------------------------------------------------------------
@@ -275,7 +398,7 @@ def test_bridge_csv_rows_header_and_formatting(tmp_path):
     places = [place_row("p1", AT_A, "Foreign Cinema")]
     out_dir = run_pipeline(tmp_path, registry, BUILDINGS, places)
     header = (out_dir / "bridge.csv").read_text(encoding="utf-8").splitlines()[0]
-    assert header == "uniqueid,building_gers_id,place_gers_id,match_method,score,distance_m"
+    assert header == BRIDGE_HEADER
     rows = read_bundle(out_dir)["bridge"]
     assert [r["uniqueid"] for r in rows] == ["a_near", "z_inside"]
     near, inside = rows
@@ -286,13 +409,140 @@ def test_bridge_csv_rows_header_and_formatting(tmp_path):
     assert inside == {
         "uniqueid": "z_inside", "building_gers_id": "b1", "place_gers_id": "p1",
         "match_method": "building_inside", "score": "1.0000", "distance_m": "0.0",
+        "address_agrees": "no", "address_check": "",       # no addresses file in this run
     }
+    assert near["address_agrees"] == ""
 
 
 def test_bridge_has_one_row_per_tenant(tmp_path):
     registry = [row("r1"), row("r2"), registry_row("r3", AT_B)]
     parsed = make_bundle(tmp_path, registry, BUILDINGS)
     assert len(parsed["bridge"]) == parsed["meta"]["tenant_count"] == 3
+
+
+def test_address_agrees_is_yes_no_or_empty(tmp_path):
+    registry = [
+        row("a_yes", dba="Foreign Cinema", address="2534 Mission St #4 San Francisco CA"),
+        row("b_no", dba="Laszlo", address="100 Valencia St"),
+        row("c_no_address", dba="Cafe Bello", address="100 Valencia St"),
+        row("d_unlinked", dba="Nothing Like Them", address="2534 Mission St"),
+        row("e_dropped", dba="Tartine Bakery", address="2534 Mission St"),
+    ]
+    places = [
+        place_row("p1", AT_A, "Foreign Cinema", address="2534 Mission Street"),
+        place_row("p2", AT_A, "Laszlo", address="999 Elsewhere St"),
+        place_row("p3", AT_A, "Cafe Bella", address=None),
+        place_row("p4", AT_A, "Tartine", address="999 Elsewhere St"),
+    ]
+    rows = {r["uniqueid"]: r for r in make_bundle(tmp_path, registry, places=places)["bridge"]}
+    assert {uid: (r["place_gers_id"], r["address_agrees"]) for uid, r in rows.items()} == {
+        "a_yes": ("p1", "yes"),
+        "b_no": ("p2", "no"),                  # score 1.0000: kept without the address
+        "c_no_address": ("p3", "no"),          # score 0.96: kept without the address
+        "d_unlinked": ("", ""),
+        "e_dropped": ("", ""),                 # score 0.90 and addresses disagree: not linked
+    }
+    assert rows["e_dropped"]["score"] == ""
+    assert rows["c_no_address"]["score"] == "0.9600"
+
+
+# ---- bridge.csv: address_check ----------------------------------------------------------------
+
+B1_EAST_EDGE = cell(0, 0)[0] + SIZE
+ADDRESS_POINTS = [
+    ("100", "VALENCIA ST", AT_A),                                     # inside b1
+    ("102", "Valencia Street", (B1_EAST_EDGE + 0.0002, AT_A[1])),     # about 18 m east of b1
+    ("104", "VALENCIA ST", AT_B),                                     # inside b2, about 80 m away
+]
+ADDRESS_ROWS = [
+    row("r1_confirmed", address="100 Valencia St #4 San Francisco CA"),
+    row("r2_adjacent", address="102 Valencia St"),
+    row("r3_far", address="104 Valencia St"),
+    row("r4_no_point", address="106 Valencia St"),
+    row("r5_no_number", address="Valencia St"),
+    registry_row("r6_in_b2", AT_B, address="104 Valencia St"),
+]
+
+
+def bundle_each_over_one_join(tmp_path, registry, addresses_by_name):
+    """Join once, then write one bundle per (directory name -> addresses argument)."""
+    db = run_join(tmp_path, registry, BUILDINGS)
+    for name, addresses in addresses_by_name.items():
+        bundle.build(db, tmp_path / name, AS_OF, OVERTURE_RELEASE, addresses=addresses)
+    return {name: tmp_path / name for name in addresses_by_name}
+
+
+def test_address_check_is_the_last_bridge_column_with_one_of_the_four_values(tmp_path):
+    parquet = tmp_path / "addresses.parquet"
+    write_addresses(parquet, ADDRESS_POINTS)
+    [out_dir] = bundle_each_over_one_join(tmp_path, ADDRESS_ROWS, {"with": parquet}).values()
+    assert (out_dir / "bridge.csv").read_text(encoding="utf-8").splitlines()[0] == BRIDGE_HEADER
+    rows = read_bundle(out_dir)["bridge"]
+    assert list(rows[0])[-1] == "address_check"
+    assert {r["uniqueid"]: r["address_check"] for r in rows} == {
+        "r1_confirmed": "confirmed", "r2_adjacent": "adjacent", "r3_far": "far",
+        "r4_no_point": "no_address_point", "r5_no_number": "no_address_point",
+        "r6_in_b2": "confirmed",
+    }
+    assert all(r["address_check"] in ADDRESS_CHECKS for r in rows)
+
+
+def test_address_check_is_empty_when_the_addresses_file_is_missing(tmp_path):
+    out_dirs = bundle_each_over_one_join(
+        tmp_path, ADDRESS_ROWS, {"missing": tmp_path / "no_such_file.parquet", "none": None})
+    for out_dir in out_dirs.values():
+        rows = read_bundle(out_dir)["bridge"]
+        assert len(rows) == len(ADDRESS_ROWS)
+        assert {r["address_check"] for r in rows} == {""}
+        assert (out_dir / "bridge.csv").read_text(encoding="utf-8").splitlines()[0] == BRIDGE_HEADER
+    assert read_files(out_dirs["missing"]) == read_files(out_dirs["none"])
+
+
+def without_last_column(csv_bytes):
+    return [line.rsplit(b",", 1)[0] for line in csv_bytes.splitlines()]
+
+
+def test_the_check_changes_only_the_address_check_column_of_the_bundle(tmp_path):
+    parquet = tmp_path / "addresses.parquet"
+    write_addresses(parquet, ADDRESS_POINTS)
+    out_dirs = bundle_each_over_one_join(tmp_path, ADDRESS_ROWS, {"off": None, "on": parquet})
+    off, on = read_files(out_dirs["off"]), read_files(out_dirs["on"])
+    for name in ("meta.json", "buildings.geojson", "timelines.json"):
+        assert on[name] == off[name], name
+    assert on["bridge.csv"] != off["bridge.csv"]
+    assert without_last_column(on["bridge.csv"]) == without_last_column(off["bridge.csv"])
+
+
+def test_the_bundle_with_the_address_check_is_identical_when_run_twice(tmp_path):
+    parquet = tmp_path / "addresses.parquet"
+    write_addresses(parquet, ADDRESS_POINTS)
+    out_dirs = bundle_each_over_one_join(tmp_path, ADDRESS_ROWS, {"one": parquet, "two": parquet})
+    assert read_files(out_dirs["one"]) == read_files(out_dirs["two"])
+
+
+def test_bundle_command_takes_the_addresses_file_and_tolerates_a_missing_one(tmp_path):
+    data_dir = tmp_path / "data"
+    write_dataset(data_dir, ADDRESS_ROWS, BUILDINGS)
+    parquet = tmp_path / "addresses.parquet"
+    write_addresses(parquet, ADDRESS_POINTS)
+    db = tmp_path / "work.duckdb"
+    subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "join.py"), "--data-dir", str(data_dir),
+         "--db", str(db), "--as-of", "2026-12-14"],
+        check=True, capture_output=True, text=True)
+    checks = {}
+    for name, addresses in (("with", parquet), ("without", tmp_path / "no_such_file.parquet")):
+        run = subprocess.run(
+            [sys.executable, str(REPO / "scripts" / "bundle.py"), "--db", str(db),
+             "--out", str(tmp_path / name), "--as-of", "2026-12-14",
+             "--overture-release", OVERTURE_RELEASE, "--addresses", str(addresses)],
+            check=True, capture_output=True, text=True)
+        checks[name] = ({r["address_check"] for r in read_bundle(tmp_path / name)["bridge"]},
+                        run.stderr)
+    assert checks["with"][0] == {"confirmed", "adjacent", "far", "no_address_point"}
+    assert checks["with"][1] == ""
+    assert checks["without"][0] == {""}
+    assert "address_check" in checks["without"][1]         # says why the column is empty
 
 
 # ---- determinism ----------------------------------------------------------------------------
@@ -303,8 +553,11 @@ def sample_dataset():
         row("r2", dba="Laszlo", start="2014-01-01", end="2020-01-01", lic="Multiple", naics="722511"),
         row("r3", dba="N/A", owner="Owner", admin_closed=True),
         registry_row("r4", AT_B, start="2021-04-01", lic="CATERER"),
+        row("r5", dba="Landlord", start="2016-01-01", naics=LANDLORD),
+        row("r6", dba="Tartine Bakery", start="2019-01-01", address="2534 Mission St"),
     ]
-    places = [place_row("p1", AT_A, "Foreign Cinema", category="restaurant")]
+    places = [place_row("p1", AT_A, "Foreign Cinema", category="restaurant"),
+              place_row("p2", AT_A, "Tartine", address="999 Elsewhere St")]
     return registry, BUILDINGS, places
 
 

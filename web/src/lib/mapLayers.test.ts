@@ -12,6 +12,20 @@ describe('fillLayer', () => {
   });
 });
 
+describe('fillLayer for storefronts only', () => {
+  it('starts with the storefront expressions', () => {
+    expect(fillLayer(2021, true).paint).toEqual({
+      'fill-color': fillColorExpression(2021, true),
+      'fill-opacity': fillOpacityExpression(2021, true),
+    });
+    expect((fillLayer(2021, true).paint?.['fill-color'] as unknown[])[1]).toEqual([
+      'coalesce',
+      ['get', 's2021'],
+      ['get', 'y2021'],
+    ]);
+  });
+});
+
 describe('the selection outline', () => {
   it('has a wide dark casing, 5 px, for the selected building only', () => {
     expect(outlineCasingLayer('b1')).toEqual({

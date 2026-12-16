@@ -80,7 +80,9 @@ describe('tenantDetailLine', () => {
 });
 
 describe('buildingAddress', () => {
-  it('is the first tenant address that is not empty', () => {
+  const addresses = (...list: string[]) => list.map((address) => tenant({ address }));
+
+  it('keeps the first of several equally short addresses', () => {
     const tenants = [
       tenant({ address: '' }),
       tenant({ address: '2534 MISSION ST San Francisco CA 94110' }),
@@ -96,6 +98,53 @@ describe('buildingAddress', () => {
   it('is null when no tenant has an address', () => {
     expect(buildingAddress([tenant({ address: '' }), tenant({ address: '' })])).toBeNull();
     expect(buildingAddress([])).toBeNull();
+  });
+
+  it('takes the shortest address', () => {
+    expect(buildingAddress(addresses('3150 18th St San Francisco CA', '3150 18th St', '3150 18th Street SF'))).toBe(
+      '3150 18th St',
+    );
+  });
+
+  it('trims the address it returns and measures it trimmed', () => {
+    expect(buildingAddress(addresses('12 B ST', '   1 A ST   '))).toBe('1 A ST');
+  });
+
+  it('prefers an address without a unit marker, even a longer one', () => {
+    expect(buildingAddress(addresses('3150 18th St #435', '3150 18th St San Francisco CA 94110'))).toBe(
+      '3150 18th St San Francisco CA 94110',
+    );
+  });
+
+  it.each(['#', 'apt', 'unit', 'ste', 'suite', 'fl', 'floor', 'rm', 'room'])('treats %s as a unit marker', (marker) => {
+    const plain = '3150 18th St San Francisco CA 94110';
+    expect(buildingAddress(addresses(`3150 18th St ${marker} 4`, plain))).toBe(plain);
+    expect(buildingAddress(addresses(`3150 18th St ${marker.toUpperCase()} 4`, plain))).toBe(plain);
+  });
+
+  it('treats a # glued to the number as a unit marker', () => {
+    expect(buildingAddress(addresses('2534 MISSION ST #4', '2534 MISSION ST San Francisco CA'))).toBe(
+      '2534 MISSION ST San Francisco CA',
+    );
+  });
+
+  it('matches whole words only, so a street name that contains a marker is not a unit', () => {
+    const plain = '100 Mission Street San Francisco CA';
+    expect(buildingAddress(addresses(plain, '100 Flora St'))).toBe('100 Flora St');
+    expect(buildingAddress(addresses(plain, '100 Roomba St'))).toBe('100 Roomba St');
+    expect(buildingAddress(addresses(plain, '100 Unity Pl'))).toBe('100 Unity Pl');
+  });
+
+  it('takes the shortest of all addresses when every one has a marker', () => {
+    expect(buildingAddress(addresses('3150 18th St Ste 435', '3150 18th St #4', '3150 18th St Suite 10'))).toBe(
+      '3150 18th St #4',
+    );
+  });
+
+  it('picks the same address however the tenants are ordered', () => {
+    const list = addresses('3150 18th St Ste 435', '3150 18th St', '3150 18th St San Francisco CA');
+    expect(buildingAddress(list)).toBe('3150 18th St');
+    expect(buildingAddress([...list].reverse())).toBe('3150 18th St');
   });
 });
 

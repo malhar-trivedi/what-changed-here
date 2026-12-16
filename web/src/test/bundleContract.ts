@@ -10,7 +10,10 @@ export type RawBundle = { meta: unknown; buildings: unknown; timelines: unknown 
 const FIRST_YEAR = 2014;
 const GEOMETRY_TYPES = ['Polygon', 'MultiPolygon'];
 
-/** Year code from the contract: 1 arrivals only, 2 departures only, 3 both; administratively closed rows never count. */
+/**
+ * Year code from the contract: 1 arrivals only, 2 departures only, 3 both; administratively closed rows never count.
+ * Pass only the storefront tenants to get the `s<year>` code.
+ */
 function expectedCode(tenants: readonly Tenant[], year: number): number {
   const counted = tenants.filter((tenant) => tenant.status !== 'closed_unknown');
   const arrival = counted.some((tenant) => tenant.start === year);
@@ -57,6 +60,11 @@ export function contractViolations({ meta, buildings, timelines }: RawBundle): s
 
   // each feature
   const years = Array.from({ length: meta.last_year - meta.first_year + 1 }, (_, i) => meta.first_year + i);
+  // The storefront fields (tenant storefront and place_status, building ns and s<year>) arrived with M3. A bundle
+  // from before has none of them and is valid; once a bundle has any of them it must have all of them.
+  const hasStorefrontFields =
+    allTenants.some((tenant) => 'storefront' in tenant || 'place_status' in tenant) ||
+    features.some(({ properties }) => 'ns' in properties || years.some((year) => `s${year}` in properties));
   for (const { properties, geometry } of features) {
     const { id, n } = properties;
     const tenants = timelines[id] ?? [];
@@ -71,6 +79,27 @@ export function contractViolations({ meta, buildings, timelines }: RawBundle): s
         problems.push(`${id}: y${year} is ${code} but its tenants give ${expectedCode(tenants, year)}`);
       }
     }
+    if (hasStorefrontFields) {
+      const storefronts = tenants.filter((tenant) => tenant.storefront === true);
+      const { ns } = properties;
+      if (!Number.isInteger(ns)) problems.push(`${id}: ns ${String(ns)} is not an integer`);
+      else if (ns !== storefronts.length) {
+        problems.push(`${id}: ns ${String(ns)} but ${storefronts.length} of its tenants are storefronts`);
+      }
+      for (const year of years) {
+        const code: unknown = properties[`s${year}`];
+        if (typeof code !== 'number' || !Number.isInteger(code) || code < 0 || code > 3) {
+          problems.push(`${id}: s${year} is ${String(code)}, expected an integer 0 to 3`);
+          continue;
+        }
+        const expected = expectedCode(storefronts, year);
+        if (code !== expected) problems.push(`${id}: s${year} is ${code} but its storefront tenants give ${expected}`);
+        const allCode = properties[`y${year}`];
+        if (typeof allCode === 'number' && (code & ~allCode) !== 0) {
+          problems.push(`${id}: s${year} ${code} is not a subset of y${year} ${allCode}`);
+        }
+      }
+    }
   }
 
   // each tenant list
@@ -82,6 +111,18 @@ export function contractViolations({ meta, buildings, timelines }: RawBundle): s
       }
       if (tenant.status === 'closed_unknown' && tenant.end !== null) {
         problems.push(`${id}[${index}]: closed_unknown tenant has end ${tenant.end}, expected null`);
+      }
+      if (!hasStorefrontFields) return;
+      if (typeof tenant.storefront !== 'boolean') {
+        problems.push(`${id}[${index}]: storefront ${String(tenant.storefront)} is not true or false`);
+      }
+      if (!('place_status' in tenant)) problems.push(`${id}[${index}]: place_status is missing`);
+      // A row linked to an Overture place is always a storefront, and only a linked row has a place status.
+      if (tenant.place !== null && tenant.storefront === false) {
+        problems.push(`${id}[${index}]: linked to a place but storefront is false`);
+      }
+      if (tenant.place === null && tenant.place_status != null) {
+        problems.push(`${id}[${index}]: place_status ${tenant.place_status} but no place`);
       }
     });
     // Sorted by start ascending, null last. Ties (name, uniqueid) are the pipeline's business.

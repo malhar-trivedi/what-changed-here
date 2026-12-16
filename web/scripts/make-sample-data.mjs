@@ -20,6 +20,13 @@ const LAST_YEAR = Number(REGISTRY_AS_OF.slice(0, 4));
 // upper-case). A tenant with no category may still carry an explicit type (as if from the registry).
 const humanize = (category) => `${category.charAt(0).toUpperCase()}${category.slice(1).replaceAll('_', ' ')}`;
 const withType = (tenant, type) => ({ ...tenant, type });
+// A registration that looks like a landlord, a unit or a building name (contract section "Storefront"). It has no
+// Overture place: a row linked to a place is always a storefront.
+const nonStorefront = (tenant) => ({ ...tenant, storefront: false });
+// What Overture says about the place a tenant is linked to ('open', 'permanently_closed' or null for no status).
+// Only tenants with a category are linked to a place; every other tenant has no place status.
+const withPlaceStatus = (tenant, placeStatus) => ({ ...tenant, placeStatus });
+const LANDLORD_TYPE = 'Real estate and rental';
 
 // address: undefined uses the building address, '' means the registry had none.
 const open = (name, start, category = null, address) => ({ name, start, end: null, status: 'open', category, address });
@@ -30,9 +37,9 @@ const adminClosed = (name, start, category = null, address) => ({ name, start, e
 // The comment on each line says which year codes it produces.
 const SMALL_BUILDINGS = [
   // Valencia St, west side
-  [open('Marigold Cafe', 2015, 'cafe')], // 2015 arrival
-  [closed('Lumen Books', 2009, 2016, 'bookstore')], // 2016 departure
-  [closed('Quill Print', 2012, 2018, 'printing_services'), open('Fern Studio', 2018, 'yoga_studio')], // 2018 both
+  [withPlaceStatus(open('Marigold Cafe', 2015, 'cafe'), 'permanently_closed')], // 2015 arrival; Overture says the place closed
+  [withPlaceStatus(closed('Lumen Books', 2009, 2016, 'bookstore'), 'permanently_closed')], // 2016 departure; no warning, it is closed
+  [closed('Quill Print', 2012, 2018, 'printing_services'), withPlaceStatus(open('Fern Studio', 2018, 'yoga_studio'), null)], // 2018 both; Fern's place has no status
   [open('Plum Bakery', 2021, 'bakery', ''), withType(open('Anon Tailor', null, null), 'Personal services')], // 2021 arrival; first address blank
   [open('Iron Gym', 2005, 'gym'), closed('Pixel Repair', 2017, 2020, 'electronics')], // 2017 arrival, 2020 departure
   [open('Harbor Dental', 1999, 'dentist'), adminClosed('Opal Nails', 2013, 'beauty_salon')], // never a change
@@ -42,13 +49,16 @@ const SMALL_BUILDINGS = [
   [withType(open('Nimbus Cleaners', null), 'Dry cleaning - retail'), closed('Ember Pizza', 2019, 2019, 'restaurant')], // 2019 both (one tenant)
   [open('Quiet Co.', 2020, null, '')], // 2020 arrival; no address at all
   [closed('Juniper Salon', 2016, 2023, 'beauty_salon'), open('Sol Juice', 2023, 'juice_bar')], // 2016 arrival, 2023 both
-  [open('Granite Bank', 1985, 'bank')], // never a change
+  [open('Granite Bank', 1985, 'bank'), nonStorefront(withType(open('Holloway Properties LLC', 2018), LANDLORD_TYPE))], // 2018 arrival, a landlord's: y2018 1, s2018 0
   // Mission St, west side
   [open('Cobalt Cafe', 2018, 'cafe'), open('Birch Optical', 2018, 'optician'), closed('Dune Dojo', 2020, 2021, 'martial_arts_club')], // 2018, 2020 arrivals, 2021 departure
   [closed('Atlas Maps', 2010, 2019, 'bookstore')], // 2019 departure
   'BIG', // 60 tenants, every status
   [open('Willow Vintage', 2023, 'used_clothing_store'), closed('Cedar Cycle', 2011, 2023, 'bicycle_shop')], // 2023 both
-  [adminClosed('Opal Spa', 2018)], // never a change (administratively closed)
+  [
+    nonStorefront(withType(open('Mission Row Holdings LLC', 2016), LANDLORD_TYPE)),
+    nonStorefront(withType(closed('1801 Mission Partners', 2012, 2021), LANDLORD_TYPE)),
+  ], // 2016 arrival, 2021 departure; no storefront: ns 0, every s code 0
   [open('Birdsong Bistro', 2025, 'restaurant'), open('Ripple Tea', 2026, 'cafe')], // 2025 and 2026 arrivals
   // Mission St, east side
   [open('Corner Deli', 1995, 'grocery_store'), closed('Zephyr Vapes', 2016, 2019, 'tobacco_shop')], // 2016 arrival, 2019 departure
@@ -61,7 +71,10 @@ const SMALL_BUILDINGS = [
 
 const CATEGORIES = ['restaurant', 'cafe', 'clothing_store', 'beauty_salon', 'bar', 'grocery_store'];
 
-/** The i-th of the 60 big-building tenants: every status, with and without a start year and a category. */
+/**
+ * The i-th of the 60 big-building tenants: every status, with and without a start year and a category.
+ * Every sixth one is not a storefront (unit-level registrations); those have no category, so no place.
+ */
 function bigTenant(i) {
   const name = `Unit ${String(i + 1).padStart(2, '0')} ${['Shoes', 'Tacos', 'Print', 'Salon', 'Tea', 'Games'][i % 6]}`;
   const category = i % 3 === 0 ? null : CATEGORIES[i % CATEGORIES.length];
@@ -86,7 +99,8 @@ function bigTenant(i) {
 function bigBuildingTenants() {
   return Array.from({ length: 60 }, (_, i) => {
     const tenant = bigTenant(i);
-    return tenant.category === null && i % 2 === 0 ? withType(tenant, 'Retail trade') : tenant;
+    const typed = tenant.category === null && i % 2 === 0 ? withType(tenant, 'Retail trade') : tenant;
+    return i % 6 === 3 ? nonStorefront(typed) : typed;
   });
 }
 
@@ -193,11 +207,13 @@ function layout() {
 
 // --- Bundle --------------------------------------------------------------------------------
 
-// A UUID-shaped id derived from the index, so ids look like Overture GERS ids but stay deterministic.
-function buildingId(index) {
-  const hex = createHash('sha256').update(`sample-building-${index}`).digest('hex');
+// A UUID-shaped id derived from a seed, so ids look like Overture GERS ids but stay deterministic.
+function uuidLike(seed) {
+  const hex = createHash('sha256').update(seed).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
+const buildingId = (index) => uuidLike(`sample-building-${index}`);
+const placeId = (buildingIndex, tenantIndex) => uuidLike(`sample-place-${buildingIndex}-${tenantIndex}`);
 
 function buildSampleBundle() {
   const places = layout();
@@ -207,19 +223,28 @@ function buildSampleBundle() {
   const entries = places.map((place, index) => {
     const specs = SMALL_BUILDINGS[index] === 'BIG' ? bigBuildingTenants() : SMALL_BUILDINGS[index];
     const tenants = sortTenants(
-      specs.map(({ name, start, end, status, category, type, address }) => ({
-        name,
-        address: address ?? place.address,
-        start,
-        end,
-        status,
-        category,
-        type: type !== undefined ? type : category === null ? null : humanize(category),
-        place: null,
-      })),
+      specs.map(({ name, start, end, status, category, type, address, storefront, placeStatus }, tenantIndex) => {
+        // As in the real bundle, a row has a category exactly when it is linked to an Overture place.
+        const linked = category !== null;
+        return {
+          name,
+          address: address ?? place.address,
+          start,
+          end,
+          status,
+          category,
+          type: type !== undefined ? type : category === null ? null : humanize(category),
+          place: linked ? placeId(index, tenantIndex) : null,
+          storefront: storefront !== false,
+          place_status: linked ? (placeStatus === undefined ? 'open' : placeStatus) : null,
+        };
+      }),
     );
+    const storefronts = tenants.filter((tenant) => tenant.storefront);
     const properties = { id: buildingId(index), n: tenants.length };
     for (const year of years) properties[`y${year}`] = yearCode(tenants, year);
+    properties.ns = storefronts.length;
+    for (const year of years) properties[`s${year}`] = yearCode(storefronts, year);
     return { feature: { type: 'Feature', properties, geometry: place.geometry }, tenants };
   });
   entries.sort((a, b) => (a.feature.properties.id < b.feature.properties.id ? -1 : 1));

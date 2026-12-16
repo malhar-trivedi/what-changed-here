@@ -1,5 +1,6 @@
 """Integration test: the whole pipeline on the real Mission snapshot in data/."""
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from helpers import AS_OF, OVERTURE_RELEASE, read_bundle
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 SNAPSHOT_FILES = ["registry.csv", "mission_buildings.parquet", "mission_places.parquet"]
 MISSING = [name for name in SNAPSHOT_FILES if not (DATA_DIR / name).exists()]
+ADDRESSES = DATA_DIR / "mission_addresses.parquet"
 
 pytestmark = pytest.mark.skipif(
     bool(MISSING), reason=f"real snapshot not available: {MISSING} missing from {DATA_DIR}"
@@ -21,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 def real(tmp_path_factory):
     work = tmp_path_factory.mktemp("real")
     join.run(DATA_DIR, work / "work.duckdb", AS_OF)
-    bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE)
+    bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE, ADDRESSES)
     return read_bundle(work / "bundle")
 
 
@@ -48,11 +50,13 @@ def test_meta_json_fields(real):
 
 
 def test_every_feature_has_n_and_all_year_codes(real):
-    required = {"id", "n"} | {f"y{y}" for y in range(2014, 2027)}
+    required = ({"id", "n", "ns"} | {f"y{y}" for y in range(2014, 2027)}
+                | {f"s{y}" for y in range(2014, 2027)})
     for feature in real["geojson"]["features"]:
         props = feature["properties"]
         assert set(props) == required
         assert all(props[f"y{y}"] in (0, 1, 2, 3) for y in range(2014, 2027))
+        assert all(props[f"s{y}"] in (0, 1, 2, 3) for y in range(2014, 2027))
         assert props["n"] == len(real["timelines"][props["id"]])
         assert feature["geometry"]["type"] in ("Polygon", "MultiPolygon")
 
@@ -73,6 +77,11 @@ def test_year_codes_agree_with_the_timelines(real):
         for year in range(2014, 2027):
             expected = (1 if year in arrivals else 0) + (2 if year in departures else 0)
             assert props[f"y{year}"] == expected, (props["id"], year)
+
+
+def test_the_place_link_checks_leave_the_counts_of_the_snapshot_unchanged(real):
+    """The checks change which rows link to a place, never how many rows or buildings there are."""
+    assert (real["meta"]["building_count"], real["meta"]["tenant_count"]) == (5385, 24829)
 
 
 def test_bridge_has_one_row_per_tenant(real):
@@ -136,3 +145,110 @@ def test_foreign_cinema_at_2534_mission_st_has_a_type(real):
                for t in tenants_matching(timelines[bid], "Foreign Cinema")]
     assert cinemas
     assert all(t["type"] for t in cinemas)
+
+
+# ---- storefront, place status and the storefront year codes -----------------------------------
+
+def all_tenants(real):
+    return [t for timeline in real["timelines"].values() for t in timeline]
+
+
+def test_between_a_quarter_and_a_third_of_the_tenants_are_not_storefronts(real):
+    tenants = all_tenants(real)
+    assert all(isinstance(t["storefront"], bool) for t in tenants)
+    share = sum(not t["storefront"] for t in tenants) / len(tenants)
+    assert 0.25 <= share <= 0.34, share                  # measured: 31.2%
+
+
+def test_the_559_tenant_building_is_mostly_unit_level_registrations(real):
+    [big] = [tenants for tenants in real["timelines"].values() if len(tenants) == 559]
+    storefronts = sum(t["storefront"] for t in big)
+    # measured: 206 of 559. The rule of the contract only knows '#' and the unit words, so the
+    # bare unit numbers ("3150 18th St 249") stay storefronts; the rest is what it filters out.
+    assert 150 <= storefronts <= 260, storefronts
+
+
+def test_ns_counts_the_storefront_tenants_of_every_building(real):
+    for feature in real["geojson"]["features"]:
+        props = feature["properties"]
+        assert props["ns"] == sum(t["storefront"] for t in real["timelines"][props["id"]])
+        assert props["ns"] <= props["n"]
+
+
+def test_storefront_codes_are_a_subset_of_the_year_codes_in_every_building(real):
+    for feature in real["geojson"]["features"]:
+        props = feature["properties"]
+        for year in range(2014, 2027):
+            assert props[f"s{year}"] & ~props[f"y{year}"] == 0, (props["id"], year)
+
+
+def test_storefront_codes_agree_with_the_timelines(real):
+    """Recompute every s<year> from the published storefront tenants, as the contract defines it."""
+    for feature in real["geojson"]["features"]:
+        props = feature["properties"]
+        counted = [t for t in real["timelines"][props["id"]]
+                   if t["storefront"] and t["status"] != "closed_unknown"]
+        arrivals = {t["start"] for t in counted}
+        departures = {t["end"] for t in counted}
+        for year in range(2014, 2027):
+            expected = (1 if year in arrivals else 0) + (2 if year in departures else 0)
+            assert props[f"s{year}"] == expected, (props["id"], year)
+
+
+def test_place_status_is_open_or_permanently_closed_and_only_on_linked_tenants(real):
+    tenants = all_tenants(real)
+    assert {t["place_status"] for t in tenants} <= {None, "open", "permanently_closed"}
+    assert all(t["place"] for t in tenants if t["place_status"])
+    assert any(t["place_status"] == "open" for t in tenants)
+    assert any(t["place_status"] == "permanently_closed" for t in tenants)
+
+
+def test_every_linked_tenant_is_a_storefront(real):
+    assert all(t["storefront"] for t in all_tenants(real) if t["place"])
+
+
+def test_bridge_address_agrees_is_filled_exactly_for_the_linked_rows(real):
+    for row in real["bridge"]:
+        if row["place_gers_id"]:
+            assert row["address_agrees"] in ("yes", "no"), row
+            if float(row["score"]) < 0.95:
+                assert row["address_agrees"] == "yes", row     # a lower score needs the address
+        else:
+            assert row["address_agrees"] == "" and row["score"] == "", row
+    assert any(r["address_agrees"] == "no" for r in real["bridge"])
+    assert any(r["address_agrees"] == "yes" for r in real["bridge"])
+
+
+# ---- address check ----------------------------------------------------------------------------
+
+needs_addresses = pytest.mark.skipif(
+    not ADDRESSES.exists(), reason=f"Overture addresses file not available: {ADDRESSES} missing")
+
+
+@needs_addresses
+def test_every_bridge_row_has_one_of_the_four_address_checks(real):
+    assert len(real["bridge"]) == real["meta"]["tenant_count"]
+    assert {r["address_check"] for r in real["bridge"]} <= {
+        "confirmed", "adjacent", "far", "no_address_point"}
+    assert all(r["address_check"] for r in real["bridge"])
+
+
+@needs_addresses
+def test_address_check_shares_of_the_snapshot(real):
+    counts = Counter(r["address_check"] for r in real["bridge"])
+    share = {check: counts[check] / len(real["bridge"]) for check in counts}
+    # measured: 81.4% confirmed, 11.9% adjacent, 0.5% far, 6.2% no address point
+    assert 0.78 <= share["confirmed"] <= 0.85, share
+    assert 0.09 <= share["adjacent"] <= 0.15, share
+    assert 0 < share["far"] <= 0.015, share
+    assert 0.04 <= share["no_address_point"] <= 0.09, share
+
+
+@needs_addresses
+def test_rows_inside_their_building_are_confirmed_more_often_than_nearest_matches(real):
+    def confirmed_share(method):
+        rows = [r for r in real["bridge"] if r["match_method"] == method]
+        return sum(r["address_check"] == "confirmed" for r in rows) / len(rows)
+    inside, nearest = confirmed_share("building_inside"), confirmed_share("building_nearest_15m")
+    # measured: 91.3% and 30.9%
+    assert inside > 0.85 and 0.2 < nearest < 0.4, (inside, nearest)

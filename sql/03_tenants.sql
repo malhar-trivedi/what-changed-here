@@ -10,6 +10,15 @@
 --             3. the NAICS sector name of the first two digits of self_reported_naics_code, when
 --                the code is all digits and those two digits are a real sector
 --             4. null
+--   place_status: the linked place's operating_status when it is open or permanently_closed;
+--                 null for any other value (Overture also has temporarily_closed) and when
+--                 the row is not linked
+--   storefront:   false when a non-storefront signal holds, unless an override applies (contract
+--                 section "Storefront"). Signals: self_reported_naics_code starts with 531; the
+--                 registry address contains '#' or one of the words apt, unit, ste, suite, fl,
+--                 floor, rm, room; the registry dba_name begins with a digit. Overrides:
+--                 business_corridor is not blank; the row is linked to a place (reg_place only
+--                 holds links that passed the place link checks).
 CREATE OR REPLACE TABLE tenants AS
 WITH sectors(prefix, sector) AS (VALUES
   ('11', 'Agriculture, forestry and fishing'),
@@ -50,6 +59,13 @@ base AS (
          ELSE 'open' END AS status,
     p.basic_category AS category,
     rp.place_gers_id,
+    CASE WHEN p.operating_status IN ('open', 'permanently_closed') THEN p.operating_status END
+      AS place_status,
+    nullif(trim(m.corridor), '') IS NOT NULL OR rp.place_gers_id IS NOT NULL AS storefront_override,
+    COALESCE(left(nullif(trim(m.naics), ''), 3) = '531', false)
+      OR COALESCE(regexp_matches(m.address,
+                                 '(?i)(#|\b(apt|unit|ste|suite|fl|floor|rm|room)\b)'), false)
+      OR COALESCE(regexp_matches(trim(m.dba_name), '^[0-9]'), false) AS storefront_signal,
     -- the three candidate labels before their first letter is capitalised (null when unusable)
     replace(nullif(trim(p.basic_category), ''), '_', ' ') AS category_text,
     CASE WHEN lower(trim(m.lic_desc)) NOT IN ('', 'multiple') THEN lower(trim(m.lic_desc)) END
@@ -68,7 +84,11 @@ SELECT
     upper(left(b.license_text, 1)) || substr(b.license_text, 2),
     s.sector
   ) AS type,
-  b.place_gers_id
+  b.place_gers_id,
+  b.place_status,
+  b.storefront_override OR NOT b.storefront_signal AS storefront
 FROM base b
 LEFT JOIN sectors s
   ON regexp_full_match(b.naics_code, '[0-9]{2,}') AND s.prefix = left(b.naics_code, 2);
+
+ALTER TABLE tenants ALTER COLUMN storefront SET NOT NULL;

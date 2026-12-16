@@ -20,6 +20,7 @@ REGISTRY_COLUMNS = [
     "uniqueid", "ownership_name", "dba_name", "full_business_address", "business_zip",
     "self_reported_naics_code", "lic_code_description", "administratively_closed",
     "location_start_date", "location_end_date", "location", "neighborhoods_analysis_boundaries",
+    "business_corridor",
 ]
 ADMIN_CLOSED_FLAG = "***Administratively Closed"
 
@@ -54,10 +55,11 @@ def iso(day):
 
 def registry_row(uniqueid, at, dba="Some Shop", owner="Some Owner", address="100 Valencia St",
                  start="2018-05-01", end=None, admin_closed=False, hood="Mission", naics=None,
-                 lic=None, location="from_at"):
+                 lic=None, location="from_at", corridor=None):
     """One registry row. `at` is a (lon, lat) pair; `location` overrides the WKT (or None).
 
-    `naics` is self_reported_naics_code and `lic` is lic_code_description.
+    `naics` is self_reported_naics_code, `lic` is lic_code_description and `corridor` is
+    business_corridor.
     """
     wkt = f"POINT ({at[0]} {at[1]})" if location == "from_at" else location
     return {
@@ -73,11 +75,35 @@ def registry_row(uniqueid, at, dba="Some Shop", owner="Some Owner", address="100
         "location_end_date": iso(end),
         "location": wkt,
         "neighborhoods_analysis_boundaries": hood,
+        "business_corridor": corridor,
     }
 
 
-def place_row(place_id, at, name, category="cafe", status="open"):
-    return {"id": place_id, "at": at, "name": name, "category": category, "status": status}
+def place_row(place_id, at, name, category="cafe", status="open", address="x"):
+    """One Overture place. `address` is the freeform text of its first address (None for none).
+
+    The default address "x" agrees with no registry address. The place link checks keep a link
+    scoring under 0.95 only when the addresses agree, so a test whose name pair scores under 0.95
+    must pass an explicit `address=` that agrees with the registry row's address.
+    """
+    return {"id": place_id, "at": at, "name": name, "category": category, "status": status,
+            "address": address}
+
+
+def write_addresses(path, points):
+    """Write a parquet file shaped like the Overture addresses theme (the columns the check reads
+    plus unit). `points` is [(number, street, (lon, lat))], each optionally followed by a unit."""
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("CREATE TABLE a (id VARCHAR, street VARCHAR, number VARCHAR, unit VARCHAR, "
+                "wkt VARCHAR)")
+    for index, (number, street, (lon, lat), *unit) in enumerate(points):
+        con.execute("INSERT INTO a VALUES (?, ?, ?, ?, ?)",
+                    [f"a{index}", street, number, unit[0] if unit else None,
+                     f"POINT ({lon} {lat})"])
+    con.execute("COPY (SELECT id, street, number, unit, ST_GeomFromText(wkt) AS geometry "
+                "FROM a ORDER BY id) TO ? (FORMAT parquet)", [str(path)])
+    con.close()
 
 
 def write_dataset(data_dir, registry, buildings, places=()):
@@ -101,7 +127,8 @@ def write_dataset(data_dir, registry, buildings, places=()):
     )
 
     con.execute(
-        "CREATE TABLE p (id VARCHAR, wkt VARCHAR, name VARCHAR, category VARCHAR, status VARCHAR)"
+        "CREATE TABLE p (id VARCHAR, wkt VARCHAR, name VARCHAR, category VARCHAR, status VARCHAR, "
+        "address VARCHAR)"
     )
     # DuckDB writes a zero-row parquet file without the geometry type, which then reads back as a
     # BLOB. Real snapshots are never empty, so a placeholder far from the Mission stands in.
@@ -109,14 +136,15 @@ def write_dataset(data_dir, registry, buildings, places=()):
     for place in places:
         lon, lat = place["at"]
         con.execute(
-            "INSERT INTO p VALUES (?, ?, ?, ?, ?)",
-            [place["id"], f"POINT ({lon} {lat})", place["name"], place["category"], place["status"]],
+            "INSERT INTO p VALUES (?, ?, ?, ?, ?, ?)",
+            [place["id"], f"POINT ({lon} {lat})", place["name"], place["category"], place["status"],
+             place["address"]],
         )
     con.execute(
         """COPY (
              SELECT id, ST_GeomFromText(wkt) AS geometry, 0.9::DOUBLE AS confidence,
                     {'primary': name} AS names, status AS operating_status,
-                    category AS basic_category, [{'freeform': 'x'}] AS addresses
+                    category AS basic_category, [{'freeform': address}] AS addresses
              FROM p ORDER BY id
            ) TO ? (FORMAT parquet)""", [str(data_dir / "mission_places.parquet")],
     )

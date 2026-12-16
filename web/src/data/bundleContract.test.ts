@@ -196,6 +196,105 @@ describe('contractViolations', () => {
     );
   });
 
+  describe('storefront fields', () => {
+    // The same two buildings with the M3 fields. b1: A is a storefront, B (arrives 2015) is not, so the
+    // storefront codes are 1, 2, 0 against the all-registrations 1, 3, 0. b2: C and D, one storefront each.
+    function storefrontBundle(): Bundle {
+      const bundle = validBundle();
+      const [first, second] = bundle.buildings.features;
+      Object.assign(first!.properties, { ns: 1, s2014: 1, s2015: 2, s2016: 0 });
+      Object.assign(second!.properties, { ns: 1, s2014: 0, s2015: 0, s2016: 0 });
+      const [a, b] = bundle.timelines.b1!;
+      const [c, d] = bundle.timelines.b2!;
+      Object.assign(a!, { storefront: true, place: 'p1', place_status: 'permanently_closed' });
+      Object.assign(b!, { storefront: false, place_status: null });
+      Object.assign(c!, { storefront: true, place_status: null });
+      Object.assign(d!, { storefront: false, place_status: null });
+      return bundle;
+    }
+
+    function storefrontViolationsAfter(mutate: (bundle: Bundle) => void): string[] {
+      const bundle = storefrontBundle();
+      mutate(bundle);
+      return contractViolations(bundle);
+    }
+
+    it('accepts a bundle that has them', () => {
+      expect(contractViolations(storefrontBundle())).toEqual([]);
+    });
+
+    it('accepts a bundle that has none of them, as the data from before M3 does', () => {
+      expect(contractViolations(validBundle())).toEqual([]);
+    });
+
+    it('rejects a storefront code that does not follow from the storefront tenants', () => {
+      // 3 is what all the tenants give for 2015, not what the storefront ones give.
+      expect(storefrontViolationsAfter((b) => Object.assign(feature(b, 0).properties, { s2015: 3 }))).toContainEqual(
+        expect.stringContaining('s2015 is 3 but its storefront tenants give 2'),
+      );
+    });
+
+    it('rejects a storefront code outside 0..3', () => {
+      expect(storefrontViolationsAfter((b) => Object.assign(feature(b, 1).properties, { s2016: 4 }))).toContainEqual(
+        expect.stringContaining('s2016'),
+      );
+    });
+
+    it('rejects a storefront code with a bit the all-registrations code lacks', () => {
+      expect(storefrontViolationsAfter((b) => Object.assign(feature(b, 0).properties, { s2016: 1 }))).toContainEqual(
+        expect.stringContaining('subset'),
+      );
+    });
+
+    it('rejects ns that is not the number of storefront tenants', () => {
+      expect(storefrontViolationsAfter((b) => Object.assign(feature(b, 0).properties, { ns: 2 }))).toContainEqual(
+        expect.stringContaining('b1: ns 2 but 1 of its tenants are storefronts'),
+      );
+      expect(storefrontViolationsAfter((b) => Object.assign(feature(b, 0).properties, { ns: 0.5 }))).toContainEqual(
+        expect.stringContaining('ns'),
+      );
+    });
+
+    it('rejects a feature that lacks ns or a storefront code once the bundle has them', () => {
+      expect(storefrontViolationsAfter((b) => delete feature(b, 1).properties.ns)).toContainEqual(
+        expect.stringContaining('b2: ns'),
+      );
+      expect(storefrontViolationsAfter((b) => delete feature(b, 1).properties.s2015)).toContainEqual(
+        expect.stringContaining('b2: s2015'),
+      );
+    });
+
+    it('rejects a tenant without the storefront or place_status key once the bundle has them', () => {
+      expect(storefrontViolationsAfter((b) => delete b.timelines.b2![0]!.storefront)).toContainEqual(
+        expect.stringContaining('b2[0]: storefront'),
+      );
+      expect(storefrontViolationsAfter((b) => delete b.timelines.b2![1]!.place_status)).toContainEqual(
+        expect.stringContaining('b2[1]: place_status'),
+      );
+    });
+
+    it('rejects a storefront that is not true or false, and a place_status that is not a known status', () => {
+      expect(storefrontViolationsAfter((b) => ((b.timelines.b1![0] as { storefront: unknown }).storefront = 'yes'))).toContainEqual(
+        expect.stringContaining('timelines.json'),
+      );
+      expect(
+        storefrontViolationsAfter((b) => ((b.timelines.b1![0] as { place_status: unknown }).place_status = 'closed')),
+      ).toContainEqual(expect.stringContaining('timelines.json'));
+    });
+
+    it('rejects a tenant linked to a place that is marked as not a storefront', () => {
+      expect(storefrontViolationsAfter((b) => (b.timelines.b1![0]!.storefront = false))).toContainEqual(
+        expect.stringContaining('b1[0]: linked to a place but storefront is false'),
+      );
+    });
+
+    it('rejects a place_status on a tenant that is not linked to a place', () => {
+      expect(storefrontViolationsAfter((b) => (b.timelines.b1![1]!.place_status = 'open'))).toContainEqual(
+        expect.stringContaining('b1[1]: place_status open but no place'),
+      );
+    });
+  });
+
   it('rejects a file that has the wrong shape', () => {
     const bundle = validBundle();
     expect(contractViolations({ ...bundle, meta: { area: 'mission' } })).toContainEqual(
