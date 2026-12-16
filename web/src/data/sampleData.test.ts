@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeSampleBundle } from '../../scripts/make-sample-data.mjs';
-import { contractViolations } from '../test/bundleContract';
-import type { BuildingCollection, Meta, Timelines } from './types';
+import { contractViolations, readBundleDir } from '../test/bundleContract';
+import type { BuildingFeature, Meta, Neighborhood, Timelines } from './types';
 
 // What the sample generator promises. These checks are about the SAMPLE content, so they run on
 // output the generator writes into a temp dir, never on web/public/data (which the real bundle replaces).
@@ -16,28 +16,94 @@ function generate(): string {
   return dir;
 }
 const read = (dir: string, file: string): string => readFileSync(join(dir, file), 'utf8');
+/** Every file the generator writes, as paths under the folder. */
+const filesOf = (dir: string): string[] => [
+  ...readdirSync(dir).filter((file) => file !== 'timelines'),
+  ...readdirSync(join(dir, 'timelines')).map((file) => `timelines/${file}`),
+];
 
 afterAll(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
 
 const dir = generate();
-const meta = JSON.parse(read(dir, 'meta.json')) as Meta;
-const buildings = JSON.parse(read(dir, 'buildings.geojson')) as BuildingCollection;
-const timelines = JSON.parse(read(dir, 'timelines.json')) as Timelines;
-const features = buildings.features;
+const bundle = readBundleDir(dir);
+const meta = bundle.meta as Meta;
+const neighborhoods = bundle.neighborhoods as Neighborhood[];
+const timelinesBySlug = bundle.timelines as Record<string, Timelines>;
+const timelines: Timelines = Object.assign({}, ...Object.values(timelinesBySlug));
+const features = bundle.buildings as BuildingFeature[];
 const years = Array.from({ length: meta.last_year - meta.first_year + 1 }, (_, i) => meta.first_year + i);
 
 describe('sample data generator', () => {
-  it('writes a bundle that follows the contract', () => {
-    expect(contractViolations({ meta, buildings, timelines }).slice(0, 20)).toEqual([]);
+  it('writes a bundle that follows the contract, building features included', () => {
+    expect(features.length).toBeGreaterThan(0);
+    expect(contractViolations(bundle).slice(0, 20)).toEqual([]);
+  });
+
+  it('writes the files of the whole-city layout, and no pmtiles file or old single files', () => {
+    expect(filesOf(dir).sort()).toEqual([
+      'buildings.geojsonl',
+      'meta.json',
+      'neighborhoods.json',
+      'search.json',
+      ...Object.keys(timelinesBySlug).sort().map((slug) => `timelines/${slug}.json`),
+    ].sort());
+    expect(filesOf(dir)).not.toContain('buildings.geojson');
+    expect(filesOf(dir)).not.toContain('timelines.json');
+    expect(filesOf(dir)).not.toContain('buildings.pmtiles');
   });
 
   it('is deterministic', () => {
     const again = generate();
-    for (const file of ['meta.json', 'buildings.geojson', 'timelines.json']) {
-      expect(read(again, file)).toBe(read(dir, file));
+    expect(filesOf(again)).toEqual(filesOf(dir));
+    for (const file of filesOf(dir)) expect(read(again, file), file).toBe(read(dir, file));
+  });
+
+  it('writes buildings.geojsonl as one feature per line', () => {
+    const lines = read(dir, 'buildings.geojsonl').split('\n');
+    expect(lines.pop()).toBe('');
+    expect(lines).toHaveLength(meta.building_count);
+    for (const line of lines) expect(JSON.parse(line)).toMatchObject({ type: 'Feature' });
+  });
+
+  it('has two neighborhoods, each with its own timelines file, and every building in exactly one', () => {
+    expect(neighborhoods).toHaveLength(2);
+    expect(meta.neighborhood_count).toBe(2);
+    expect(Object.keys(timelinesBySlug).sort()).toEqual(neighborhoods.map(({ slug }) => slug).sort());
+    const ids = Object.values(timelinesBySlug).flatMap((file) => Object.keys(file));
+    expect(ids).toHaveLength(meta.building_count);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const { slug, buildings } of neighborhoods) {
+      expect(buildings, slug).toBeGreaterThan(0);
+      expect(Object.keys(timelinesBySlug[slug]!)).toHaveLength(buildings);
     }
+  });
+
+  it('has a neighborhood name whose slug needs more than lower-casing', () => {
+    expect(neighborhoods.some(({ name, slug }) => slug !== name.toLowerCase().replaceAll(' ', '-'))).toBe(true);
+  });
+
+  it('gives every building its neighborhood slug and the center of its bounding box', () => {
+    for (const { properties, geometry } of features) {
+      expect(neighborhoods.map(({ slug }) => slug)).toContain(properties.nb);
+      const ring = (geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates).flatMap((polygon) => polygon.flat(1));
+      const lons = ring.map(([lon]) => lon!);
+      expect(properties.cx).toBeCloseTo((Math.min(...lons) + Math.max(...lons)) / 2, 6);
+    }
+  });
+
+  it('writes a search row for every building with an address, and none for a building without', () => {
+    const rows = JSON.parse(read(dir, 'search.json')) as [string, string, string, number, number][];
+    const withoutAddress = Object.entries(timelines).filter(([, tenants]) => tenants.every(({ address }) => address === ''));
+    expect(withoutAddress.length).toBeGreaterThan(0);
+    expect(rows).toHaveLength(meta.building_count - withoutAddress.length);
+    for (const [id] of withoutAddress) expect(rows.map((row) => row[1])).not.toContain(id);
+  });
+
+  it('has a building whose addresses are not all alike, so the label rule has something to choose from', () => {
+    const mixed = Object.values(timelines).filter((tenants) => new Set(tenants.map(({ address }) => address)).size > 1);
+    expect(mixed.length).toBeGreaterThan(0);
   });
 
   it('covers 2014 to 2026', () => {

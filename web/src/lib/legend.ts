@@ -13,7 +13,8 @@ export const LEGEND_ROWS: readonly LegendRow[] = [
 
 export const legendHeading = (year: number): string => `Changes in ${year}`;
 
-/** The muted note about coverage; `area` is the bundle's `meta.area`, such as `mission`. */
+/** The muted note about coverage; `area` is the bundle's `meta.area`: `san-francisco` for the whole city, or an area such as `mission`. */
 export function coverageNote(area: string): string {
+  if (area === 'san-francisco') return 'Data covers all of San Francisco.';
   return `Data covers the ${area.charAt(0).toUpperCase()}${area.slice(1)} so far.`;
 }

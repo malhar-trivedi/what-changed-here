@@ -48,4 +48,8 @@ describe('coverageNote', () => {
   it('leaves an area that is already capitalised as it is', () => {
     expect(coverageNote('Mission')).toBe('Data covers the Mission so far.');
   });
+
+  it('says the data covers all of San Francisco for the whole-city bundle', () => {
+    expect(coverageNote('san-francisco')).toBe('Data covers all of San Francisco.');
+  });
 });

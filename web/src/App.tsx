@@ -1,14 +1,18 @@
 import { useCallback, useMemo, useState } from 'react';
+import { AddressSearch } from './components/AddressSearch';
 import { BuildingPanel } from './components/BuildingPanel';
 import { Footer } from './components/Footer';
 import { Legend } from './components/Legend';
-import { MapView } from './components/MapView';
+import { MapView, type FocusBounds } from './components/MapView';
+import { NeighborhoodPicker } from './components/NeighborhoodPicker';
 import { TurnoverStrip } from './components/TurnoverStrip';
 import { YearSlider } from './components/YearSlider';
 import type { Bundle } from './data/load';
-import type { Tenant } from './data/types';
+import type { Selection, Tenant } from './data/types';
 import { useBundle } from './data/useBundle';
-import { turnoverByYear, turnoverSummary } from './lib/turnover';
+import { useSearchIndex } from './data/useSearchIndex';
+import { useTimelines } from './data/useTimelines';
+import { turnoverFromNeighborhoods, turnoverSummary } from './lib/turnover';
 import { usePlayback } from './lib/usePlayback';
 import { initialYear } from './lib/years';
 
@@ -39,20 +43,36 @@ export default function App() {
 
 const NO_TENANTS: readonly Tenant[] = [];
 
-function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) {
+function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
   const [year, setYear] = useState(() => initialYear(meta));
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
   // Landlords, unit-level and building-name registrations are hidden until asked for.
   const [storefrontOnly, setStorefrontOnly] = useState(true);
   // The invitation to click stays until the first building has been picked, then never returns.
   const [everSelected, setEverSelected] = useState(false);
-  const handleSelect = useCallback((id: string | null) => {
-    setSelectedId(id);
-    if (id !== null) setEverSelected(true);
+  const handleSelect = useCallback((next: Selection | null) => {
+    setSelection(next);
+    if (next !== null) setEverSelected(true);
   }, []);
+  // The picker scopes the strip and the summary to one neighborhood (a slug), or to the whole city (null). It never
+  // follows the selection: a building found elsewhere leaves the scope as it is.
+  const [scope, setScope] = useState<string | null>(null);
+  // Each choice asks the map to show that area; the nonce makes choosing the same area again a new request.
+  const [focusBounds, setFocusBounds] = useState<FocusBounds | null>(null);
+  const handleScopeChange = useCallback(
+    (next: string | null) => {
+      setScope(next);
+      const bbox = next === null ? meta.bbox : neighborhoods.find(({ slug }) => slug === next)?.bbox;
+      if (bbox) setFocusBounds((previous) => ({ bbox, nonce: (previous?.nonce ?? 0) + 1 }));
+    },
+    [meta.bbox, neighborhoods],
+  );
+  const searchIndex = useSearchIndex();
+  // The businesses of the selected building's neighborhood load on demand; the strip needs none of them.
+  const { status: timelinesStatus, timelines, retry } = useTimelines(selection?.nb ?? null);
   const turnover = useMemo(
-    () => turnoverByYear(timelines, meta.first_year, meta.last_year, storefrontOnly),
-    [timelines, meta.first_year, meta.last_year, storefrontOnly],
+    () => turnoverFromNeighborhoods(neighborhoods, scope, storefrontOnly),
+    [neighborhoods, scope, storefrontOnly],
   );
   // The strip is mouse-only and hidden from screen readers, so the slider says the selected year's counts itself.
   const selectedRow = turnover.find((row) => row.year === year);
@@ -70,36 +90,49 @@ function Loaded({ bundle: { meta, buildings, timelines } }: { bundle: Bundle }) 
   return (
     <div className="app">
       <MapView
-        buildings={buildings}
+        meta={meta}
         year={year}
         storefrontOnly={storefrontOnly}
-        selectedId={selectedId}
+        selection={selection}
         onSelect={handleSelect}
+        focusBounds={focusBounds}
       />
       <h1 className="app-title">What Changed Here</h1>
-      {!everSelected && (
-        <p className="map-hint" role="note" data-testid="map-hint">
-          Click a building to see who was registered there.
-        </p>
-      )}
+      <div className="top-left">
+        <AddressSearch index={searchIndex} onSelect={handleSelect} />
+        <NeighborhoodPicker
+          neighborhoods={neighborhoods}
+          scope={scope}
+          year={year}
+          storefrontOnly={storefrontOnly}
+          onChange={handleScopeChange}
+        />
+        {!everSelected && (
+          <p className="map-hint" role="note" data-testid="map-hint">
+            Click a building to see who was registered there.
+          </p>
+        )}
+      </div>
       <Legend
         year={year}
         area={meta.area}
-        selectedId={selectedId}
+        selectedId={selection?.id ?? null}
         storefrontOnly={storefrontOnly}
         onStorefrontOnlyChange={setStorefrontOnly}
       />
       <div className="bottom-stack">
-        {selectedId !== null && (
+        {selection !== null && (
           <BuildingPanel
-            key={selectedId}
-            tenants={timelines[selectedId] ?? NO_TENANTS}
+            key={selection.id}
+            status={timelinesStatus === 'idle' ? 'loading' : timelinesStatus}
+            onRetry={retry}
+            tenants={timelines?.[selection.id] ?? NO_TENANTS}
             year={year}
             firstYear={meta.first_year}
             lastYear={meta.last_year}
             storefrontOnly={storefrontOnly}
             onShowAll={() => setStorefrontOnly(false)}
-            onClose={() => setSelectedId(null)}
+            onClose={() => setSelection(null)}
           />
         )}
         <div className="bottom-bar">

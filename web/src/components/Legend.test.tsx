@@ -72,6 +72,9 @@ describe('Legend on a wide screen', () => {
     expect(screen.getByText('Data covers the Mission so far.')).toBeInTheDocument();
     rerender(<Legend year={2020} area="sunset" selectedId={null} {...storefront} />);
     expect(screen.getByText('Data covers the Sunset so far.')).toBeInTheDocument();
+    rerender(<Legend year={2020} area="san-francisco" selectedId={null} {...storefront} />);
+    expect(screen.getByText('Data covers all of San Francisco.')).toBeInTheDocument();
+    expect(screen.queryByText(/so far/)).not.toBeInTheDocument();
   });
 
   describe('storefront switch', () => {

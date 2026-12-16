@@ -1,12 +1,14 @@
-import type { BuildingCollection, Meta, Timelines } from './types';
-import { isBuildingCollection, isMeta, isTimelines } from './validate';
+import type { SearchRow } from '../lib/search';
+import type { Meta, Neighborhood } from './types';
+import { isMeta, isNeighborhoods, isSearchRows, isTimelines } from './validate';
 
-export type DataFile = 'meta.json' | 'buildings.geojson' | 'timelines.json';
+/** A file of the data bundle, as named under `<BASE_URL>data/`. The map streams `buildings.pmtiles` itself. */
+export type DataFile = 'meta.json' | 'neighborhoods.json' | 'search.json' | `timelines/${string}.json`;
 
+/** What the app needs at start: the totals, and one summary per neighborhood. Tenants load per neighborhood. */
 export type Bundle = {
   meta: Meta;
-  buildings: BuildingCollection;
-  timelines: Timelines;
+  neighborhoods: Neighborhood[];
 };
 
 /** A bundle file could not be fetched, parsed or recognised. `file` names it. */
@@ -40,12 +42,16 @@ async function fetchJson<T>(file: DataFile, isExpected: (value: unknown) => valu
 }
 
 export const loadMeta = () => fetchJson('meta.json', isMeta);
-export const loadBuildings = () => fetchJson('buildings.geojson', isBuildingCollection);
-export const loadTimelines = () => fetchJson('timelines.json', isTimelines);
+export const loadNeighborhoods = () => fetchJson('neighborhoods.json', isNeighborhoods);
+/** The tenants of one neighborhood's buildings, keyed by building id. */
+export const loadTimelines = (slug: string) => fetchJson(`timelines/${slug}.json`, isTimelines);
 
-/** Loads meta.json first, then the two big files in parallel. */
+/** One row per building with an address, for the address search. Loaded on the first use of the search box. */
+export const loadSearchIndex = (): Promise<SearchRow[]> => fetchJson('search.json', isSearchRows);
+
+/** Loads meta.json first, then neighborhoods.json. */
 export async function loadBundle(): Promise<Bundle> {
   const meta = await loadMeta();
-  const [buildings, timelines] = await Promise.all([loadBuildings(), loadTimelines()]);
-  return { meta, buildings, timelines };
+  const neighborhoods = await loadNeighborhoods();
+  return { meta, neighborhoods };
 }
