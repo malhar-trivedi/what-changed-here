@@ -1,3 +1,4 @@
+import type { SearchRow } from '../lib/search';
 import type { Meta, Neighborhood, NeighborhoodYear, Tenant, Timelines } from './types';
 
 type Obj = Record<string, unknown>;
@@ -90,4 +91,18 @@ export function isTimelines(value: unknown): value is Timelines {
     isObject(value) &&
     Object.values(value).every((tenants) => Array.isArray(tenants) && tenants.every(isTenant))
   );
+}
+
+const isSearchRow = (value: unknown): value is SearchRow =>
+  Array.isArray(value) &&
+  value.length === 5 &&
+  isString(value[0]) &&
+  isString(value[1]) &&
+  isString(value[2]) &&
+  isNumber(value[3]) &&
+  isNumber(value[4]);
+
+/** search.json: a list of `[label, id, nb, cx, cy]` rows. */
+export function isSearchRows(value: unknown): value is SearchRow[] {
+  return Array.isArray(value) && value.every(isSearchRow);
 }

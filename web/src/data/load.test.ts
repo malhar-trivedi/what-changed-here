@@ -1,4 +1,4 @@
-import { BundleLoadError, loadBundle, loadMeta, loadNeighborhoods, loadTimelines } from './load';
+import { BundleLoadError, loadBundle, loadMeta, loadNeighborhoods, loadSearchIndex, loadTimelines } from './load';
 import type { Meta, Neighborhood, Tenant } from './types';
 
 const meta: Meta = {
@@ -166,6 +166,30 @@ describe('loadTimelines', () => {
   it('reports a tenant whose type is not a string', async () => {
     stubFetch(() => respond({ b1: [{ ...tenant, type: 7 }] }));
     await expect(loadTimelines('mission')).rejects.toMatchObject({ file: 'timelines/mission.json' });
+  });
+});
+
+describe('loadSearchIndex', () => {
+  const rows = [['2534 MISSION ST San Francisco CA 94110', 'b1', 'mission', -122.4192, 37.7568]];
+
+  it('loads data/search.json', async () => {
+    const fetchMock = stubFetch(() => respond(rows));
+    await expect(loadSearchIndex()).resolves.toEqual(rows);
+    expect(fetchMock).toHaveBeenCalledWith(`${import.meta.env.BASE_URL}data/search.json`);
+  });
+
+  it('follows the configured base url', async () => {
+    vi.stubEnv('BASE_URL', '/changed/');
+    const fetchMock = stubFetch(() => respond(rows));
+    await loadSearchIndex();
+    expect(fetchMock).toHaveBeenCalledWith('/changed/data/search.json');
+  });
+
+  it('names search.json in an HTTP error and in a format error', async () => {
+    stubFetch(() => respond('', { status: 500 }));
+    await expect(loadSearchIndex()).rejects.toMatchObject({ file: 'search.json', message: expect.stringContaining('HTTP 500') });
+    stubFetch(() => respond([['only a label']]));
+    await expect(loadSearchIndex()).rejects.toMatchObject({ file: 'search.json' });
   });
 });
 

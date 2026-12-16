@@ -1,8 +1,9 @@
+import type { SearchRow } from '../lib/search';
 import type { Meta, Neighborhood } from './types';
-import { isMeta, isNeighborhoods, isTimelines } from './validate';
+import { isMeta, isNeighborhoods, isSearchRows, isTimelines } from './validate';
 
 /** A file of the data bundle, as named under `<BASE_URL>data/`. The map streams `buildings.pmtiles` itself. */
-export type DataFile = 'meta.json' | 'neighborhoods.json' | `timelines/${string}.json`;
+export type DataFile = 'meta.json' | 'neighborhoods.json' | 'search.json' | `timelines/${string}.json`;
 
 /** What the app needs at start: the totals, and one summary per neighborhood. Tenants load per neighborhood. */
 export type Bundle = {
@@ -44,6 +45,9 @@ export const loadMeta = () => fetchJson('meta.json', isMeta);
 export const loadNeighborhoods = () => fetchJson('neighborhoods.json', isNeighborhoods);
 /** The tenants of one neighborhood's buildings, keyed by building id. */
 export const loadTimelines = (slug: string) => fetchJson(`timelines/${slug}.json`, isTimelines);
+
+/** One row per building with an address, for the address search. Loaded on the first use of the search box. */
+export const loadSearchIndex = (): Promise<SearchRow[]> => fetchJson('search.json', isSearchRows);
 
 /** Loads meta.json first, then neighborhoods.json. */
 export async function loadBundle(): Promise<Bundle> {

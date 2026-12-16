@@ -1,5 +1,5 @@
 import type { Meta, Neighborhood } from './types';
-import { isMeta, isNeighborhoods, isTimelines } from './validate';
+import { isMeta, isNeighborhoods, isSearchRows, isTimelines } from './validate';
 
 const meta: Meta = {
   area: 'san-francisco',
@@ -113,5 +113,32 @@ describe('isTimelines', () => {
   it('still accepts an object of tenant lists and rejects a list', () => {
     expect(isTimelines({ b1: [] })).toBe(true);
     expect(isTimelines([])).toBe(false);
+  });
+});
+
+describe('isSearchRows', () => {
+  const row = ['2534 MISSION ST San Francisco CA 94110', 'b1', 'mission', -122.4192, 37.7568];
+
+  it('accepts a list of [label, id, nb, cx, cy] rows, and an empty list', () => {
+    expect(isSearchRows([row, ['1 A ST', 'b2', 'soma', -122.4, 37.78]])).toBe(true);
+    expect(isSearchRows([])).toBe(true);
+  });
+
+  it('rejects what is not a list', () => {
+    expect(isSearchRows({ rows: [row] })).toBe(false);
+    expect(isSearchRows(null)).toBe(false);
+    expect(isSearchRows('2534 MISSION ST')).toBe(false);
+  });
+
+  it('rejects a row that is not five values of the right kinds', () => {
+    expect(isSearchRows([row.slice(0, 4)])).toBe(false);
+    expect(isSearchRows([[...row, 'extra']])).toBe(false);
+    expect(isSearchRows([{ label: row[0] }])).toBe(false);
+    expect(isSearchRows([[7, ...row.slice(1)]])).toBe(false);
+    expect(isSearchRows([[row[0], 7, ...row.slice(2)]])).toBe(false);
+    expect(isSearchRows([[...row.slice(0, 2), 7, ...row.slice(3)]])).toBe(false);
+    expect(isSearchRows([[...row.slice(0, 3), '-122.4', row[4]]])).toBe(false);
+    expect(isSearchRows([[...row.slice(0, 4), null]])).toBe(false);
+    expect(isSearchRows([row, ['only a label']])).toBe(false);
   });
 });
