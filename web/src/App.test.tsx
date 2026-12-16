@@ -1,25 +1,35 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
-import type { Meta, Tenant } from './data/types';
+import { clearTimelinesCache } from './data/useTimelines';
+import type { Meta, Neighborhood, NeighborhoodYear, Selection, Tenant } from './data/types';
 import { PLAYBACK_INTERVAL_MS } from './lib/playback';
+
+// The map is tested on its own; here it is a stand-in that shows what App passes and picks buildings on request.
+// b1 is in the Mission and b2 in South of Market, so picking both goes through two neighborhoods.
+const pickable: Record<string, Selection> = {
+  b1: { id: 'b1', nb: 'mission', cx: -122.4148, cy: 37.7599 },
+  b2: { id: 'b2', nb: 'soma', cx: -122.4, cy: 37.78 },
+};
 
 vi.mock('./components/MapView', () => ({
   MapView: (props: {
+    meta: Meta;
     year: number;
     storefrontOnly: boolean;
-    selectedId: string | null;
-    buildings: { features: unknown[] };
-    onSelect: (id: string | null) => void;
+    selection: Selection | null;
+    onSelect: (selection: Selection | null) => void;
   }) => (
     <div
       data-testid="map"
       data-year={props.year}
       data-storefront-only={String(props.storefrontOnly)}
-      data-selected={props.selectedId ?? ''}
-      data-features={props.buildings.features.length}
+      data-selected={props.selection?.id ?? ''}
+      data-selected-nb={props.selection?.nb ?? ''}
+      data-tiles={props.meta.tiles.file}
+      data-bbox={props.meta.bbox.join(',')}
     >
-      <button onClick={() => props.onSelect('b1')}>pick b1</button>
-      <button onClick={() => props.onSelect('b2')}>pick b2</button>
+      <button onClick={() => props.onSelect(pickable.b1!)}>pick b1</button>
+      <button onClick={() => props.onSelect(pickable.b2!)}>pick b2</button>
       <button onClick={() => props.onSelect(null)}>pick nothing</button>
     </div>
   ),
@@ -33,6 +43,9 @@ const meta: Meta = {
   last_year: 2026,
   building_count: 2,
   tenant_count: 4,
+  bbox: [-122.43, 37.74, -122.39, 37.79],
+  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 },
+  neighborhood_count: 2,
 };
 
 const tenants: Tenant[] = [
@@ -81,39 +94,91 @@ const otherTenants: Tenant[] = [
   },
 ];
 
-const buildings = {
-  type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: { id: 'b1', n: 2, y2020: 0 },
-      geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] },
-    },
-    {
-      type: 'Feature',
-      properties: { id: 'b2', n: 2, y2020: 0 },
-      geometry: { type: 'Polygon', coordinates: [[[2, 2], [3, 2], [3, 3], [2, 2]]] },
-    },
-  ],
-};
+/** One row for every year of the data, zero unless `counts` has the year: [arrivals, departures, storefront arrivals, storefront departures]. */
+const yearRows = (counts: Record<number, [number, number, number?, number?]>): NeighborhoodYear[] =>
+  Array.from({ length: 13 }, (_, index) => {
+    const year = 2014 + index;
+    const [arrivals, departures, storefrontArrivals = arrivals, storefrontDepartures = departures] = counts[year] ?? [0, 0];
+    return {
+      year,
+      arrivals,
+      departures,
+      storefront_arrivals: storefrontArrivals,
+      storefront_departures: storefrontDepartures,
+    };
+  });
+
+const neighborhood = (slug: string, name: string, counts: Record<number, [number, number, number?, number?]>): Neighborhood => ({
+  slug,
+  name,
+  bbox: [-122.43, 37.74, -122.39, 37.79],
+  buildings: 1,
+  tenants: 2,
+  years: yearRows(counts),
+});
+
+// The Mission has Foreign Cinema (here since before the data) and Old Shop (2014 to 2019); South of Market has
+// Corner Cafe (2016) and Next Door Gym (2024).
+const neighborhoods: Neighborhood[] = [
+  neighborhood('mission', 'Mission', { 2014: [1, 0], 2019: [0, 1] }),
+  neighborhood('soma', 'South of Market', { 2016: [1, 0], 2024: [1, 0] }),
+];
 
 const files: Record<string, unknown> = {
   'meta.json': meta,
-  'buildings.geojson': buildings,
-  'timelines.json': { b1: tenants, b2: otherTenants },
+  'neighborhoods.json': neighborhoods,
+  'timelines/mission.json': { b1: tenants },
+  'timelines/soma.json': { b2: otherTenants },
 };
 
-function stubData(failing?: string, overrides: Record<string, unknown> = {}) {
+type StubOptions = {
+  /** How many times a file fails with a 404 before it is served (Infinity: always). */
+  failures?: Record<string, number>;
+  /** Files served instead of the defaults. */
+  overrides?: Record<string, unknown>;
+  /** Files whose answer waits until the test calls `release`. */
+  hold?: string[];
+};
+
+function stubData({ failures = {}, overrides = {}, hold = [] }: StubOptions = {}) {
   const served = { ...files, ...overrides };
-  vi.stubGlobal(
-    'fetch',
-    vi.fn((url: string) => {
-      const file = url.split('/').pop() ?? '';
-      if (file === failing) return Promise.resolve(new Response('', { status: 404 }));
-      return Promise.resolve(new Response(JSON.stringify(served[file])));
+  const remainingFailures = new Map(Object.entries(failures));
+  const gates = new Map(
+    hold.map((file) => {
+      let open!: () => void;
+      return [file, { opened: new Promise<void>((resolve) => (open = resolve)), open }] as const;
     }),
   );
+  const fetchMock = vi.fn(async (url: string) => {
+    const file = url.split('/data/')[1] ?? '';
+    await gates.get(file)?.opened;
+    const failuresLeft = remainingFailures.get(file) ?? 0;
+    if (failuresLeft > 0) {
+      remainingFailures.set(file, failuresLeft - 1);
+      return new Response('', { status: 404 });
+    }
+    return new Response(JSON.stringify(served[file]));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return {
+    fetchMock,
+    release: (file: string) => gates.get(file)?.open(),
+    /** How many times the file was asked for. */
+    fetched: (file: string) => fetchMock.mock.calls.filter(([url]) => url.endsWith(`/data/${file}`)).length,
+  };
 }
+
+/** Picks a building on the stand-in map, and waits until its businesses have loaded into the panel. */
+async function pick(label: 'pick b1' | 'pick b2') {
+  fireEvent.click(await screen.findByText(label));
+  await waitFor(() => expect(screen.queryByText('Loading businesses…')).not.toBeInTheDocument());
+}
+
+const panelOf = () => screen.getByRole('complementary', { name: 'Building details' });
+
+beforeEach(() => {
+  clearTimelinesCache();
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -127,19 +192,29 @@ describe('App', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Loading');
   });
 
+  it('fetches only meta.json and neighborhoods.json at start, in that order', async () => {
+    const { fetchMock } = stubData();
+    render(<App />);
+    await screen.findByRole('slider', { name: 'Year' });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${import.meta.env.BASE_URL}data/meta.json`,
+      `${import.meta.env.BASE_URL}data/neighborhoods.json`,
+    ]);
+  });
+
   it('shows a Reload button on the error screen that reloads the page', async () => {
     const reload = vi.fn();
     vi.stubGlobal('location', { ...window.location, reload });
-    stubData('timelines.json');
+    stubData({ failures: { 'neighborhoods.json': Infinity } });
     render(<App />);
     fireEvent.click(await screen.findByRole('button', { name: 'Reload' }));
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it('shows a readable error naming the file that failed', async () => {
-    stubData('timelines.json');
+    stubData({ failures: { 'neighborhoods.json': Infinity } });
     render(<App />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('timelines.json');
+    expect(await screen.findByRole('alert')).toHaveTextContent('neighborhoods.json');
   });
 
   it('shows the map, the slider at 2020 and the footer once loaded', async () => {
@@ -150,7 +225,8 @@ describe('App', () => {
     expect(slider).toHaveAttribute('min', '2014');
     expect(slider).toHaveAttribute('max', '2026');
     expect(screen.getByTestId('map')).toHaveAttribute('data-year', '2020');
-    expect(screen.getByTestId('map')).toHaveAttribute('data-features', '2');
+    expect(screen.getByTestId('map')).toHaveAttribute('data-tiles', 'buildings.pmtiles');
+    expect(screen.getByTestId('map')).toHaveAttribute('data-bbox', '-122.43,37.74,-122.39,37.79');
     expect(container).toHaveTextContent('Registry as of 2026-12-14 · Overture release 2026-11-18.0');
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
   });
@@ -161,7 +237,7 @@ describe('App', () => {
     const hint = await screen.findByTestId('map-hint');
     expect(hint).toHaveTextContent('Click a building to see who was registered there.');
     expect(hint).toHaveAttribute('role', 'note');
-    fireEvent.click(screen.getByText('pick b1'));
+    await pick('pick b1');
     expect(screen.queryByTestId('map-hint')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('pick nothing'));
     expect(screen.queryByTestId('map-hint')).not.toBeInTheDocument();
@@ -297,6 +373,13 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'Changes in 2017' })).toBeInTheDocument();
   });
 
+  it('says the data covers all of San Francisco for the whole-city bundle', async () => {
+    stubData({ overrides: { 'meta.json': { ...meta, area: 'san-francisco' } } });
+    render(<App />);
+    expect(await screen.findByText('Data covers all of San Francisco.')).toBeInTheDocument();
+    expect(screen.queryByText(/so far/)).not.toBeInTheDocument();
+  });
+
   it('folds an open phone legend away when a building is picked', async () => {
     vi.stubGlobal('innerWidth', 390);
     stubData();
@@ -304,7 +387,7 @@ describe('App', () => {
     const legendButton = await screen.findByRole('button', { name: 'Legend' });
     fireEvent.click(legendButton);
     expect(screen.getByRole('heading', { name: 'Changes in 2020' })).toBeInTheDocument();
-    fireEvent.click(screen.getByText('pick b1'));
+    await pick('pick b1');
     expect(screen.queryByRole('heading', { name: 'Changes in 2020' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Legend' })).toHaveAttribute('aria-expanded', 'false');
   });
@@ -312,8 +395,8 @@ describe('App', () => {
   it('shows the tenant type with the years in the panel', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b1'));
-    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    await pick('pick b1');
+    const panel = panelOf();
     expect(panel).toHaveTextContent('Restaurant · registered since 1998');
     fireEvent.click(within(panel).getByRole('button', { name: 'Show 1 other record' }));
     expect(panel).toHaveTextContent('2014 to 2019');
@@ -323,8 +406,8 @@ describe('App', () => {
   it('marks a business registered before the first year as here since, in the panel', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b1'));
-    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    await pick('pick b1');
+    const panel = panelOf();
     expect(within(panel).getByTestId('badge-here-since')).toHaveTextContent('Here since 1998');
     expect(within(panel).getAllByTestId('years-track').length).toBeGreaterThan(0);
   });
@@ -332,7 +415,7 @@ describe('App', () => {
   it('closes the panel on Escape', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b1'));
+    await pick('pick b1');
     expect(screen.getByRole('complementary', { name: 'Building details' })).toBeInTheDocument();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
@@ -342,8 +425,8 @@ describe('App', () => {
   it('opens the panel for a selected building and closes it again', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b1'));
-    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    await pick('pick b1');
+    const panel = panelOf();
     expect(panel).toHaveTextContent('2534 MISSION ST San Francisco CA 94110');
     expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
     expect(panel).toHaveTextContent('Foreign Cinema');
@@ -357,8 +440,8 @@ describe('App', () => {
   it('shows who was active in the slider year, with New and Closed badges, and follows the slider', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b1'));
-    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    await pick('pick b1');
+    const panel = panelOf();
     expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
     expect(within(panel).queryByText('Old Shop')).not.toBeInTheDocument();
     expect(within(panel).queryByTestId('badge-closed')).not.toBeInTheDocument();
@@ -379,8 +462,8 @@ describe('App', () => {
   it('says so when nobody was registered in the slider year, and still lists everyone under other records', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b2'));
-    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    await pick('pick b2');
+    const panel = panelOf();
     fireEvent.change(screen.getByRole('slider', { name: 'Year' }), { target: { value: '2014' } });
     expect(panel).toHaveTextContent('Nothing registered here in 2014.');
     expect(panel).toHaveTextContent('0 active in 2014 · 2 in all');
@@ -394,8 +477,8 @@ describe('App', () => {
   it('collapses the other records when the year changes', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b1'));
-    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    await pick('pick b1');
+    const panel = panelOf();
     fireEvent.click(within(panel).getByRole('button', { name: 'Show 1 other record' }));
     expect(within(panel).getByRole('button', { name: 'Hide other records' })).toHaveAttribute('aria-expanded', 'true');
     expect(within(panel).getByText('Old Shop')).toBeInTheDocument();
@@ -408,12 +491,12 @@ describe('App', () => {
   it('collapses the other records when another building is selected', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b1'));
+    await pick('pick b1');
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 other record' }));
     expect(screen.getByText('Old Shop')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText('pick b2'));
-    const panel = screen.getByRole('complementary', { name: 'Building details' });
+    await pick('pick b2');
+    const panel = panelOf();
     expect(panel).toHaveTextContent('1 OTHER ST San Francisco CA 94110');
     expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
     expect(within(panel).getByRole('button', { name: 'Show 1 other record' })).toHaveAttribute('aria-expanded', 'false');
@@ -423,9 +506,113 @@ describe('App', () => {
   it('closes the panel when the map reports a click on empty ground', async () => {
     stubData();
     render(<App />);
-    fireEvent.click(await screen.findByText('pick b1'));
+    await pick('pick b1');
     fireEvent.click(screen.getByText('pick nothing'));
     await waitFor(() => expect(screen.queryByRole('complementary')).not.toBeInTheDocument());
+  });
+
+  describe('the businesses of a neighborhood load when a building is selected', () => {
+    it('shows the panel with Loading businesses… until timelines/<nb>.json arrives, then the tenants', async () => {
+      const { release, fetched } = stubData({ hold: ['timelines/mission.json'] });
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      const panel = panelOf();
+      expect(within(panel).getByRole('status')).toHaveTextContent('Loading businesses…');
+      expect(panel).not.toHaveTextContent('Foreign Cinema');
+      expect(panel).not.toHaveTextContent('Nothing registered here');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b1');
+      expect(fetched('timelines/mission.json')).toBe(1);
+
+      release('timelines/mission.json');
+      expect(await within(panel).findByText('Foreign Cinema')).toBeInTheDocument();
+      expect(within(panel).queryByText('Loading businesses…')).not.toBeInTheDocument();
+      expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
+    });
+
+    it('fetches only the neighborhood of the building, and nothing before a building is selected', async () => {
+      const { fetched } = stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      expect(fetched('timelines/mission.json')).toBe(0);
+      expect(fetched('timelines/soma.json')).toBe(0);
+      await pick('pick b1');
+      expect(fetched('timelines/mission.json')).toBe(1);
+      expect(fetched('timelines/soma.json')).toBe(0);
+    });
+
+    it('opens a building of a neighborhood it already has without loading again', async () => {
+      const { fetched } = stubData();
+      render(<App />);
+      await pick('pick b1');
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      fireEvent.click(screen.getByText('pick b1'));
+      expect(screen.queryByText('Loading businesses…')).not.toBeInTheDocument();
+      expect(panelOf()).toHaveTextContent('Foreign Cinema');
+      expect(fetched('timelines/mission.json')).toBe(1);
+    });
+
+    it('says the businesses could not be loaded, with a Retry that asks again', async () => {
+      const { fetched } = stubData({ failures: { 'timelines/mission.json': 1 } });
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      expect(await screen.findByText('Could not load the businesses for this neighborhood.')).toBeInTheDocument();
+      expect(panelOf()).not.toHaveTextContent('Nothing registered here');
+      expect(fetched('timelines/mission.json')).toBe(1);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await within(panelOf()).findByText('Foreign Cinema')).toBeInTheDocument();
+      expect(screen.queryByText('Could not load the businesses for this neighborhood.')).not.toBeInTheDocument();
+      expect(fetched('timelines/mission.json')).toBe(2);
+    });
+
+    it('ends with the second building when it is picked from another neighborhood while the first still loads', async () => {
+      const { release } = stubData({ hold: ['timelines/mission.json', 'timelines/soma.json'] });
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      fireEvent.click(screen.getByText('pick b2'));
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b2');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected-nb', 'soma');
+      expect(within(panelOf()).getByRole('status')).toHaveTextContent('Loading businesses…');
+
+      // The first neighborhood answers while the second is awaited: the panel is still the second's loading one.
+      release('timelines/mission.json');
+      await waitFor(() => expect(panelOf()).not.toHaveTextContent('Foreign Cinema'));
+      expect(within(panelOf()).getByRole('status')).toHaveTextContent('Loading businesses…');
+
+      release('timelines/soma.json');
+      expect(await within(panelOf()).findByText('Corner Cafe')).toBeInTheDocument();
+      expect(panelOf()).toHaveTextContent('1 OTHER ST San Francisco CA 94110');
+      expect(panelOf()).not.toHaveTextContent('Foreign Cinema');
+    });
+
+    it('ends with the second building when the first neighborhood answers last', async () => {
+      const { release } = stubData({ hold: ['timelines/mission.json', 'timelines/soma.json'] });
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      fireEvent.click(screen.getByText('pick b2'));
+      release('timelines/soma.json');
+      expect(await within(panelOf()).findByText('Corner Cafe')).toBeInTheDocument();
+      release('timelines/mission.json');
+      // Give the late answer every chance to replace the panel.
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(panelOf()).toHaveTextContent('Corner Cafe');
+      expect(panelOf()).not.toHaveTextContent('Foreign Cinema');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b2');
+    });
+
+    it('does not keep a panel for a building that was cleared while its neighborhood loaded', async () => {
+      const { release } = stubData({ hold: ['timelines/mission.json'] });
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick b1'));
+      fireEvent.click(screen.getByText('pick nothing'));
+      release('timelines/mission.json');
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+    });
   });
 
   describe('storefront filter', () => {
@@ -451,7 +638,19 @@ describe('App', () => {
       ],
       b2: [{ ...landlord, name: '1 Other St Partners', address: '1 OTHER ST San Francisco CA 94110' }],
     };
-    const stubFiltered = () => stubData(undefined, { 'timelines.json': filteredTimelines });
+    // The summaries in neighborhoods.json follow from those tenants: the landlords register in 2016 (not storefronts).
+    const filteredNeighborhoods = [
+      neighborhood('mission', 'Mission', { 2014: [1, 0], 2016: [1, 0, 0, 0], 2019: [0, 1] }),
+      neighborhood('soma', 'South of Market', { 2016: [1, 0, 0, 0] }),
+    ];
+    const stubFiltered = () =>
+      stubData({
+        overrides: {
+          'neighborhoods.json': filteredNeighborhoods,
+          'timelines/mission.json': { b1: filteredTimelines.b1 },
+          'timelines/soma.json': { b2: filteredTimelines.b2 },
+        },
+      });
     const getSwitch = () => screen.getByRole('switch', { name: 'Storefront businesses only' });
     const stripTitle = (year: number): string | null =>
       screen
@@ -496,8 +695,8 @@ describe('App', () => {
     it('lists only the storefronts in the panel, with the hidden count, and shows everyone when switched off', async () => {
       stubFiltered();
       render(<App />);
-      fireEvent.click(await screen.findByText('pick b1'));
-      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      await pick('pick b1');
+      const panel = panelOf();
       expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
       expect(within(panel).getAllByTestId('tenant-name').map((name) => name.textContent)).toEqual(['Foreign Cinema']);
       expect(within(panel).getByText('1 non-storefront registration hidden.')).toBeInTheDocument();
@@ -514,8 +713,8 @@ describe('App', () => {
     it('has Show all in the panel turn the switch off', async () => {
       stubFiltered();
       render(<App />);
-      fireEvent.click(await screen.findByText('pick b2'));
-      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      await pick('pick b2');
+      const panel = panelOf();
       expect(panel).toHaveTextContent('No storefront business registered here in 2020.');
       expect(panel).toHaveTextContent('0 active in 2020 · 0 in all');
       fireEvent.click(within(panel).getByRole('button', { name: 'Show all' }));
@@ -529,8 +728,8 @@ describe('App', () => {
     it('keeps keyboard focus in the panel when Show all removes itself', async () => {
       stubFiltered();
       render(<App />);
-      fireEvent.click(await screen.findByText('pick b2'));
-      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      await pick('pick b2');
+      const panel = panelOf();
       const showAll = within(panel).getByRole('button', { name: 'Show all' });
       showAll.focus();
       expect(showAll).toHaveFocus();
@@ -543,8 +742,8 @@ describe('App', () => {
     it('comes back as it was after the switch goes off and on again, with the other records collapsed', async () => {
       stubFiltered();
       render(<App />);
-      fireEvent.click(await screen.findByText('pick b1'));
-      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      await pick('pick b1');
+      const panel = panelOf();
       const snapshot = () => ({
         count: panel.querySelector('.tenant-count')?.textContent,
         active: within(panel).getAllByTestId('tenant-name').map((name) => name.textContent),
@@ -581,8 +780,8 @@ describe('App', () => {
     it('collapses the open other records when the switch changes', async () => {
       stubFiltered();
       render(<App />);
-      fireEvent.click(await screen.findByText('pick b1'));
-      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      await pick('pick b1');
+      const panel = panelOf();
       fireEvent.click(within(panel).getByRole('button', { name: 'Show 1 other record' }));
       expect(within(panel).getByText('Old Shop')).toBeInTheDocument();
 
@@ -594,16 +793,16 @@ describe('App', () => {
     it('warns in the panel about a place Overture lists as permanently closed', async () => {
       stubFiltered();
       render(<App />);
-      fireEvent.click(await screen.findByText('pick b1'));
-      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      await pick('pick b1');
+      const panel = panelOf();
       expect(within(panel).getAllByText('Overture lists this place as permanently closed.')).toHaveLength(1);
     });
 
     it('still works with data from before the storefront fields: every tenant counts as a storefront', async () => {
       stubData();
       render(<App />);
-      fireEvent.click(await screen.findByText('pick b1'));
-      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      await pick('pick b1');
+      const panel = panelOf();
       expect(panel).toHaveTextContent('1 active in 2020 · 2 in all');
       expect(within(panel).queryByText(/non-storefront registrations? hidden/)).not.toBeInTheDocument();
       expect(within(panel).queryByTestId('tenant-note')).not.toBeInTheDocument();

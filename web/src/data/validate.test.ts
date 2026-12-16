@@ -1,0 +1,117 @@
+import type { Meta, Neighborhood } from './types';
+import { isMeta, isNeighborhoods, isTimelines } from './validate';
+
+const meta: Meta = {
+  area: 'san-francisco',
+  registry_as_of: '2026-12-14',
+  overture_release: '2026-11-18.0',
+  first_year: 2014,
+  last_year: 2026,
+  building_count: 177000,
+  tenant_count: 290000,
+  bbox: [-122.514, 37.708, -122.357, 37.833],
+  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 },
+  neighborhood_count: 41,
+};
+
+const neighborhood: Neighborhood = {
+  slug: 'mission',
+  name: 'Mission',
+  bbox: [-122.43, 37.74, -122.4, 37.77],
+  buildings: 5385,
+  tenants: 24829,
+  years: [
+    { year: 2014, arrivals: 3, departures: 2, storefront_arrivals: 2, storefront_departures: 1 },
+    { year: 2015, arrivals: 4, departures: 1, storefront_arrivals: 3, storefront_departures: 1 },
+    { year: 2016, arrivals: 0, departures: 0, storefront_arrivals: 0, storefront_departures: 0 },
+  ],
+};
+
+const without = <T extends object>(value: T, key: keyof T): Partial<T> => {
+  const copy = { ...value };
+  delete copy[key];
+  return copy;
+};
+
+describe('isMeta', () => {
+  it('accepts the whole-city fields: area, bbox, tiles and neighborhood_count', () => {
+    expect(isMeta(meta)).toBe(true);
+  });
+
+  it('rejects a missing tiles or bbox', () => {
+    expect(isMeta(without(meta, 'tiles'))).toBe(false);
+    expect(isMeta(without(meta, 'bbox'))).toBe(false);
+  });
+
+  it('rejects a missing neighborhood_count', () => {
+    expect(isMeta(without(meta, 'neighborhood_count'))).toBe(false);
+  });
+
+  it('rejects a bbox that is not four numbers', () => {
+    expect(isMeta({ ...meta, bbox: [-122.5, 37.7, -122.3] })).toBe(false);
+    expect(isMeta({ ...meta, bbox: [-122.5, 37.7, -122.3, 'north'] })).toBe(false);
+    expect(isMeta({ ...meta, bbox: 'everywhere' })).toBe(false);
+  });
+
+  it('rejects tiles without a file, a layer or zoom numbers', () => {
+    expect(isMeta({ ...meta, tiles: without(meta.tiles, 'file') })).toBe(false);
+    expect(isMeta({ ...meta, tiles: without(meta.tiles, 'layer') })).toBe(false);
+    expect(isMeta({ ...meta, tiles: { ...meta.tiles, maxzoom: '16' } })).toBe(false);
+    expect(isMeta({ ...meta, tiles: null })).toBe(false);
+  });
+
+  it('still rejects what it rejected before', () => {
+    expect(isMeta(without(meta, 'last_year'))).toBe(false);
+    expect(isMeta({ ...meta, first_year: 2027 })).toBe(false);
+    expect(isMeta(null)).toBe(false);
+  });
+});
+
+describe('isNeighborhoods', () => {
+  it('accepts the contract shape: a list of neighborhoods, each with a row per year', () => {
+    expect(isNeighborhoods([neighborhood])).toBe(true);
+    expect(isNeighborhoods([neighborhood, { ...neighborhood, slug: 'soma', name: 'South of Market' }])).toBe(true);
+    expect(isNeighborhoods([])).toBe(true);
+  });
+
+  it('rejects something that is not a list', () => {
+    expect(isNeighborhoods({ mission: neighborhood })).toBe(false);
+    expect(isNeighborhoods(null)).toBe(false);
+  });
+
+  it('rejects a neighborhood with a missing field', () => {
+    for (const key of ['slug', 'name', 'bbox', 'buildings', 'tenants', 'years'] as const) {
+      expect(isNeighborhoods([without(neighborhood, key)]), key).toBe(false);
+    }
+  });
+
+  it('rejects a bbox that is not four numbers', () => {
+    expect(isNeighborhoods([{ ...neighborhood, bbox: [0, 0, 1] }])).toBe(false);
+  });
+
+  it('rejects a missing year row', () => {
+    const [first, , last] = neighborhood.years;
+    expect(isNeighborhoods([{ ...neighborhood, years: [first, last] }])).toBe(false);
+  });
+
+  it('rejects year rows that are out of order or repeated', () => {
+    const [first, second, third] = neighborhood.years;
+    expect(isNeighborhoods([{ ...neighborhood, years: [second, first, third] }])).toBe(false);
+    expect(isNeighborhoods([{ ...neighborhood, years: [first, first, second] }])).toBe(false);
+  });
+
+  it('rejects a year row with a missing or non-numeric count', () => {
+    const [first, ...rest] = neighborhood.years;
+    for (const key of ['arrivals', 'departures', 'storefront_arrivals', 'storefront_departures'] as const) {
+      expect(isNeighborhoods([{ ...neighborhood, years: [without(first!, key), ...rest] }]), key).toBe(false);
+      expect(isNeighborhoods([{ ...neighborhood, years: [{ ...first!, [key]: '3' }, ...rest] }]), key).toBe(false);
+    }
+  });
+});
+
+describe('isTimelines', () => {
+  it('still accepts an object of tenant lists and rejects a list', () => {
+    expect(isTimelines({ b1: [] })).toBe(true);
+    expect(isTimelines([])).toBe(false);
+  });
+});

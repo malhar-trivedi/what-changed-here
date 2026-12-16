@@ -1,15 +1,29 @@
-import { BundleLoadError, loadBuildings, loadBundle, loadMeta, loadTimelines } from './load';
-import type { Meta, Tenant } from './types';
+import { BundleLoadError, loadBundle, loadMeta, loadNeighborhoods, loadTimelines } from './load';
+import type { Meta, Neighborhood, Tenant } from './types';
 
 const meta: Meta = {
-  area: 'mission',
+  area: 'san-francisco',
   registry_as_of: '2026-12-14',
   overture_release: '2026-11-18.0',
   first_year: 2014,
   last_year: 2026,
   building_count: 1,
   tenant_count: 1,
+  bbox: [-122.514, 37.708, -122.357, 37.833],
+  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 },
+  neighborhood_count: 1,
 };
+
+const neighborhoods: Neighborhood[] = [
+  {
+    slug: 'mission',
+    name: 'Mission',
+    bbox: [-122.43, 37.74, -122.4, 37.77],
+    buildings: 1,
+    tenants: 1,
+    years: [{ year: 2014, arrivals: 0, departures: 0, storefront_arrivals: 0, storefront_departures: 0 }],
+  },
+];
 
 const tenant: Tenant = {
   name: 'Foreign Cinema',
@@ -20,27 +34,6 @@ const tenant: Tenant = {
   category: 'restaurant',
   type: 'Restaurant',
   place: null,
-};
-
-const buildings = {
-  type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: { id: 'b1', n: 1, y2014: 0 },
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [-122.41, 37.76],
-            [-122.409, 37.76],
-            [-122.409, 37.761],
-            [-122.41, 37.76],
-          ],
-        ],
-      },
-    },
-  ],
 };
 
 const timelines = { b1: [tenant] };
@@ -102,89 +95,109 @@ describe('loadMeta', () => {
   });
 });
 
-describe('loadBuildings', () => {
-  it('loads buildings.geojson', async () => {
-    const fetchMock = stubFetch(() => respond(buildings));
-    await expect(loadBuildings()).resolves.toEqual(buildings);
-    expect(fetchMock).toHaveBeenCalledWith(`${import.meta.env.BASE_URL}data/buildings.geojson`);
+describe('loadNeighborhoods', () => {
+  it('loads neighborhoods.json', async () => {
+    const fetchMock = stubFetch(() => respond(neighborhoods));
+    await expect(loadNeighborhoods()).resolves.toEqual(neighborhoods);
+    expect(fetchMock).toHaveBeenCalledWith(`${import.meta.env.BASE_URL}data/neighborhoods.json`);
+  });
+
+  it('follows the configured base url', async () => {
+    vi.stubEnv('BASE_URL', '/changed/');
+    const fetchMock = stubFetch(() => respond(neighborhoods));
+    await loadNeighborhoods();
+    expect(fetchMock).toHaveBeenCalledWith('/changed/data/neighborhoods.json');
   });
 
   it('reports an HTTP error with the file name', async () => {
     stubFetch(() => respond('', { status: 500 }));
-    await expect(loadBuildings()).rejects.toMatchObject({ file: 'buildings.geojson' });
+    await expect(loadNeighborhoods()).rejects.toMatchObject({ file: 'neighborhoods.json' });
   });
 
-  it('reports something that is not a FeatureCollection', async () => {
-    stubFetch(() => respond({ type: 'Feature' }));
-    await expect(loadBuildings()).rejects.toMatchObject({ file: 'buildings.geojson' });
+  it('reports an object instead of a list', async () => {
+    stubFetch(() => respond({ mission: neighborhoods[0] }));
+    await expect(loadNeighborhoods()).rejects.toMatchObject({ file: 'neighborhoods.json' });
   });
 
-  it('reports a feature without a string id', async () => {
-    const bad = { ...buildings, features: [{ ...buildings.features[0], properties: { n: 1 } }] };
-    stubFetch(() => respond(bad));
-    await expect(loadBuildings()).rejects.toMatchObject({ file: 'buildings.geojson' });
+  it('reports a year row that is missing', async () => {
+    const [mission] = neighborhoods;
+    const gap = [{ ...mission!, years: [mission!.years[0]!, { ...mission!.years[0]!, year: 2016 }] }];
+    stubFetch(() => respond(gap));
+    await expect(loadNeighborhoods()).rejects.toMatchObject({ file: 'neighborhoods.json' });
   });
 });
 
 describe('loadTimelines', () => {
-  it('loads timelines.json', async () => {
+  it('loads the timelines of one neighborhood from data/timelines/<slug>.json', async () => {
     const fetchMock = stubFetch(() => respond(timelines));
-    await expect(loadTimelines()).resolves.toEqual(timelines);
-    expect(fetchMock).toHaveBeenCalledWith(`${import.meta.env.BASE_URL}data/timelines.json`);
+    await expect(loadTimelines('mission')).resolves.toEqual(timelines);
+    expect(fetchMock).toHaveBeenCalledWith(`${import.meta.env.BASE_URL}data/timelines/mission.json`);
   });
 
-  it('reports an HTTP error with the file name', async () => {
+  it('names the neighborhood file in the error', async () => {
     stubFetch(() => respond('', { status: 503 }));
-    await expect(loadTimelines()).rejects.toMatchObject({ file: 'timelines.json' });
+    const error = await loadTimelines('soma').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BundleLoadError);
+    expect((error as BundleLoadError).file).toBe('timelines/soma.json');
+    expect((error as BundleLoadError).message).toContain('timelines/soma.json');
   });
 
   it('reports an array instead of an object', async () => {
     stubFetch(() => respond([tenant]));
-    await expect(loadTimelines()).rejects.toMatchObject({ file: 'timelines.json' });
+    await expect(loadTimelines('mission')).rejects.toMatchObject({ file: 'timelines/mission.json' });
   });
 
   it('reports a tenant with an unknown status', async () => {
     stubFetch(() => respond({ b1: [{ ...tenant, status: 'gone' }] }));
-    await expect(loadTimelines()).rejects.toMatchObject({ file: 'timelines.json' });
+    await expect(loadTimelines('mission')).rejects.toMatchObject({ file: 'timelines/mission.json' });
   });
 
   it('accepts a tenant whose type is null', async () => {
     stubFetch(() => respond({ b1: [{ ...tenant, type: null }] }));
-    await expect(loadTimelines()).resolves.toEqual({ b1: [{ ...tenant, type: null }] });
+    await expect(loadTimelines('mission')).resolves.toEqual({ b1: [{ ...tenant, type: null }] });
   });
 
   it('reports a tenant without a type key', async () => {
     const { type: _type, ...withoutType } = tenant;
     stubFetch(() => respond({ b1: [withoutType] }));
-    await expect(loadTimelines()).rejects.toMatchObject({ file: 'timelines.json' });
+    await expect(loadTimelines('mission')).rejects.toMatchObject({ file: 'timelines/mission.json' });
   });
 
   it('reports a tenant whose type is not a string', async () => {
     stubFetch(() => respond({ b1: [{ ...tenant, type: 7 }] }));
-    await expect(loadTimelines()).rejects.toMatchObject({ file: 'timelines.json' });
+    await expect(loadTimelines('mission')).rejects.toMatchObject({ file: 'timelines/mission.json' });
   });
 });
 
 describe('loadBundle', () => {
   const routes: Record<string, unknown> = {
     'meta.json': meta,
-    'buildings.geojson': buildings,
-    'timelines.json': timelines,
+    'neighborhoods.json': neighborhoods,
   };
+  const serve = (url: string) => respond(routes[url.split('/').pop() ?? '']);
 
-  it('loads the three files', async () => {
-    stubFetch((url) => respond(routes[url.split('/').pop() ?? '']));
-    await expect(loadBundle()).resolves.toEqual({ meta, buildings, timelines });
+  it('loads meta.json, then neighborhoods.json, and nothing else', async () => {
+    const fetchMock = stubFetch(serve);
+    await expect(loadBundle()).resolves.toEqual({ meta, neighborhoods });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${import.meta.env.BASE_URL}data/meta.json`,
+      `${import.meta.env.BASE_URL}data/neighborhoods.json`,
+    ]);
+  });
+
+  it('follows the configured base url for both files', async () => {
+    vi.stubEnv('BASE_URL', '/changed/');
+    const fetchMock = stubFetch(serve);
+    await loadBundle();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/changed/data/meta.json', '/changed/data/neighborhoods.json']);
   });
 
   it('names the file that failed', async () => {
-    stubFetch((url) =>
-      url.endsWith('timelines.json') ? respond('', { status: 404 }) : respond(routes[url.split('/').pop() ?? '']),
-    );
-    await expect(loadBundle()).rejects.toMatchObject({ file: 'timelines.json' });
+    stubFetch((url) => (url.endsWith('neighborhoods.json') ? respond('', { status: 404 }) : serve(url)));
+    await expect(loadBundle()).rejects.toMatchObject({ file: 'neighborhoods.json' });
   });
 
-  it('does not fetch the other files when meta.json fails', async () => {
+  it('does not fetch neighborhoods.json when meta.json fails', async () => {
     const fetchMock = stubFetch(() => respond('', { status: 404 }));
     await expect(loadBundle()).rejects.toMatchObject({ file: 'meta.json' });
     expect(fetchMock).toHaveBeenCalledTimes(1);

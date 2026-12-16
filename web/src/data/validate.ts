@@ -1,4 +1,4 @@
-import type { BuildingCollection, Meta, Tenant, Timelines } from './types';
+import type { Meta, Neighborhood, NeighborhoodYear, Tenant, Timelines } from './types';
 
 type Obj = Record<string, unknown>;
 
@@ -12,6 +12,15 @@ const isNullOr = (check: (value: unknown) => boolean) => (value: unknown) => val
 const TENANT_STATUSES: readonly unknown[] = ['open', 'closed', 'closed_unknown'];
 const PLACE_STATUSES: readonly unknown[] = ['open', 'permanently_closed'];
 
+const isBbox = (value: unknown): boolean => Array.isArray(value) && value.length === 4 && value.every(isNumber);
+
+const isTiles = (value: unknown): boolean =>
+  isObject(value) &&
+  isString(value.file) &&
+  isString(value.layer) &&
+  isNumber(value.minzoom) &&
+  isNumber(value.maxzoom);
+
 export function isMeta(value: unknown): value is Meta {
   return (
     isObject(value) &&
@@ -22,24 +31,41 @@ export function isMeta(value: unknown): value is Meta {
     isNumber(value.last_year) &&
     value.first_year <= value.last_year &&
     isNumber(value.building_count) &&
-    isNumber(value.tenant_count)
+    isNumber(value.tenant_count) &&
+    isBbox(value.bbox) &&
+    isTiles(value.tiles) &&
+    isNumber(value.neighborhood_count)
   );
 }
 
-export function isBuildingCollection(value: unknown): value is BuildingCollection {
+const isNeighborhoodYear = (value: unknown): value is NeighborhoodYear =>
+  isObject(value) &&
+  isNumber(value.year) &&
+  isNumber(value.arrivals) &&
+  isNumber(value.departures) &&
+  isNumber(value.storefront_arrivals) &&
+  isNumber(value.storefront_departures);
+
+/** The rows are the neighborhood's years in order, one after the other: a missing year is a broken file. */
+const isConsecutiveYears = (rows: readonly NeighborhoodYear[]): boolean =>
+  rows.every((row, index) => index === 0 || row.year === (rows[index - 1]?.year ?? NaN) + 1);
+
+function isNeighborhood(value: unknown): value is Neighborhood {
   return (
     isObject(value) &&
-    value.type === 'FeatureCollection' &&
-    Array.isArray(value.features) &&
-    value.features.every(
-      (feature: unknown) =>
-        isObject(feature) &&
-        feature.type === 'Feature' &&
-        isObject(feature.geometry) &&
-        isObject(feature.properties) &&
-        isString(feature.properties.id),
-    )
+    isString(value.slug) &&
+    isString(value.name) &&
+    isBbox(value.bbox) &&
+    isNumber(value.buildings) &&
+    isNumber(value.tenants) &&
+    Array.isArray(value.years) &&
+    value.years.every(isNeighborhoodYear) &&
+    isConsecutiveYears(value.years)
   );
+}
+
+export function isNeighborhoods(value: unknown): value is Neighborhood[] {
+  return Array.isArray(value) && value.every(isNeighborhood);
 }
 
 function isTenant(value: unknown): value is Tenant {

@@ -21,9 +21,11 @@ const later = (name: string, overrides: Partial<Tenant> = {}) => tenant({ name, 
 
 /** The storefront filter is off in the panel's older tests, so every tenant shows. */
 const noFilter = { storefrontOnly: false, onShowAll: () => {} };
+/** The businesses of the building have loaded. */
+const ready = { status: 'ready' as const, onRetry: () => {} };
 
 const renderPanel = (tenants: Tenant[], year = 2020, onClose: () => void = () => {}) =>
-  render(<BuildingPanel tenants={tenants} year={year} firstYear={2014} lastYear={2026} onClose={onClose} {...noFilter} />);
+  render(<BuildingPanel tenants={tenants} year={year} firstYear={2014} lastYear={2026} onClose={onClose} {...noFilter} {...ready} />);
 
 const rows = () => screen.getAllByRole('listitem');
 const activeRows = () => within(screen.getByTestId('active-list')).getAllByRole('listitem');
@@ -66,7 +68,7 @@ describe('BuildingPanel', () => {
     it('moves the year mark with the selected year', () => {
       const { rerender } = renderPanel([steady('A')], 2020);
       expect(screen.getByTestId('years-mark')).toHaveStyle({ left: '50%' });
-      rerender(<BuildingPanel tenants={[steady('A')]} year={2014} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
+      rerender(<BuildingPanel tenants={[steady('A')]} year={2014} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} {...ready} />);
       expect(screen.getByTestId('years-mark')).toHaveStyle({ left: '3.85%' });
     });
   });
@@ -237,7 +239,7 @@ describe('BuildingPanel', () => {
       const { rerender } = renderPanel(tenants, 2019);
       expect(activeNames()).toEqual(['No start']);
       expect(within(activeRows()[0] as HTMLElement).getByTestId('badge-closed')).toBeInTheDocument();
-      rerender(<BuildingPanel tenants={tenants} year={2018} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
+      rerender(<BuildingPanel tenants={tenants} year={2018} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} {...ready} />);
       expect(screen.getByText('Nothing registered here in 2018.')).toBeInTheDocument();
     });
 
@@ -349,7 +351,7 @@ describe('BuildingPanel', () => {
       fireEvent.click(toggle());
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
 
-      rerender(<BuildingPanel tenants={tenants} year={2016} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
+      rerender(<BuildingPanel tenants={tenants} year={2016} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} {...ready} />);
       expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
       expect(toggle()).toHaveAttribute('aria-expanded', 'false');
       expect(toggle()).toHaveTextContent(/^Show 3 other records$/);
@@ -363,7 +365,7 @@ describe('BuildingPanel', () => {
       fireEvent.click(toggle());
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
 
-      rerender(<BuildingPanel tenants={[steady('Elsewhere'), later('Not yet')]} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
+      rerender(<BuildingPanel tenants={[steady('Elsewhere'), later('Not yet')]} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} {...ready} />);
       expect(screen.queryByTestId('other-list')).not.toBeInTheDocument();
       expect(toggle()).toHaveTextContent(/^Show 1 other record$/);
     });
@@ -371,7 +373,7 @@ describe('BuildingPanel', () => {
     it('stays expanded when the same building and year render again', () => {
       const { rerender } = renderPanel(tenants, 2020);
       fireEvent.click(toggle());
-      rerender(<BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} />);
+      rerender(<BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} onClose={() => {}} {...noFilter} {...ready} />);
       expect(screen.getByTestId('other-list')).toBeInTheDocument();
     });
   });
@@ -388,6 +390,7 @@ describe('BuildingPanel', () => {
           storefrontOnly
           onShowAll={props.onShowAll ?? (() => {})}
           onClose={() => {}}
+          {...ready}
         />,
       );
     const hiddenNote = () => screen.queryByText(/non-storefront registrations? hidden\./);
@@ -450,11 +453,11 @@ describe('BuildingPanel', () => {
       it('follows the selected year', () => {
         const tenants = [landlord('Holdings LLC', { start: 2010, end: 2016, status: 'closed' })];
         const { rerender } = render(
-          <BuildingPanel tenants={tenants} year={2015} firstYear={2014} lastYear={2026} storefrontOnly onShowAll={() => {}} onClose={() => {}} />,
+          <BuildingPanel tenants={tenants} year={2015} firstYear={2014} lastYear={2026} storefrontOnly onShowAll={() => {}} onClose={() => {}} {...ready} />,
         );
         expect(screen.getByText('No storefront business registered here in 2015.')).toBeInTheDocument();
         rerender(
-          <BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} storefrontOnly onShowAll={() => {}} onClose={() => {}} />,
+          <BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} storefrontOnly onShowAll={() => {}} onClose={() => {}} {...ready} />,
         );
         expect(screen.getByText('Nothing registered here in 2020.')).toBeInTheDocument();
       });
@@ -575,6 +578,7 @@ describe('BuildingPanel', () => {
           storefrontOnly={storefrontOnly}
           onShowAll={() => {}}
           onClose={() => {}}
+          {...ready}
         />
       );
       const { rerender } = render(panel(true));
@@ -619,6 +623,84 @@ describe('BuildingPanel', () => {
       renderPanel(tenants);
       fireEvent.click(toggle());
       expect(rows().map((row) => nameOf(row)).sort()).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+    });
+  });
+  describe('while the businesses of the neighborhood load or fail to load', () => {
+    const renderState = (status: 'loading' | 'error', props: { onRetry?: () => void; onClose?: () => void } = {}) =>
+      render(
+        <BuildingPanel
+          tenants={[]}
+          year={2020}
+          firstYear={2014}
+          lastYear={2026}
+          status={status}
+          onRetry={props.onRetry ?? (() => {})}
+          onClose={props.onClose ?? (() => {})}
+          {...noFilter}
+        />,
+      );
+
+    it('says Loading businesses… in a status region while they load, and lists no one', () => {
+      renderState('loading');
+      expect(screen.getByRole('status')).toHaveTextContent('Loading businesses…');
+      expect(screen.queryByRole('list')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    });
+
+    it('does not claim there is nothing here while they load', () => {
+      renderState('loading');
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      expect(panel).not.toHaveTextContent('Nothing registered here');
+      expect(panel).not.toHaveTextContent('0 active');
+      expect(panel).not.toHaveTextContent('in all');
+    });
+
+    it('says Could not load the businesses for this neighborhood. with a Retry button after a failure', () => {
+      renderState('error');
+      expect(screen.getByText('Could not load the businesses for this neighborhood.')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.queryByRole('list')).not.toBeInTheDocument();
+    });
+
+    it('does not claim there is nothing here after a failure', () => {
+      renderState('error');
+      const panel = screen.getByRole('complementary', { name: 'Building details' });
+      expect(panel).not.toHaveTextContent('Nothing registered here');
+      expect(panel).not.toHaveTextContent('0 active');
+    });
+
+    it('calls onRetry from the Retry button', () => {
+      const onRetry = vi.fn();
+      renderState('error', { onRetry });
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('can still be closed, with the button or with Escape', () => {
+      const onClose = vi.fn();
+      renderState('loading', { onClose });
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(onClose).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows no loading or error text once the businesses are there', () => {
+      renderPanel([tenant({ start: 2010 })]);
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.queryByText('Loading businesses…')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    });
+
+    it('shows the businesses when the status turns ready, in the same panel', () => {
+      const tenants = [tenant({ name: 'Arrived', address: '1 A ST San Francisco CA 94110', start: 2010 })];
+      const { rerender } = renderState('loading');
+      rerender(
+        <BuildingPanel tenants={tenants} year={2020} firstYear={2014} lastYear={2026} {...noFilter} {...ready} onClose={() => {}} />,
+      );
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: '1 A ST San Francisco CA 94110' })).toBeInTheDocument();
+      expect(screen.getByTestId('tenant-name')).toHaveTextContent('Arrived');
     });
   });
 });

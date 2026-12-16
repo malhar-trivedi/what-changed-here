@@ -17,11 +17,14 @@ import {
   selectedOutlineFilter,
 } from './mapStyle';
 
+// The building layers read the layer of the vector tiles that meta.json names (`meta.tiles.layer`).
+
 /** Buildings filled by the year's change code (the storefront-only code when `storefrontOnly`). */
-export const fillLayer = (year: number, storefrontOnly = false): FillLayerSpecification => ({
+export const fillLayer = (sourceLayer: string, year: number, storefrontOnly = false): FillLayerSpecification => ({
   id: FILL_LAYER_ID,
   type: 'fill',
   source: SOURCE_ID,
+  'source-layer': sourceLayer,
   paint: {
     'fill-color': fillColorExpression(year, storefrontOnly),
     'fill-opacity': fillOpacityExpression(year, storefrontOnly),
@@ -29,32 +32,35 @@ export const fillLayer = (year: number, storefrontOnly = false): FillLayerSpecif
 });
 
 /** A thin dark line around the building under the mouse (nothing when none is hovered). */
-export const hoverLayer = (hoveredId: string | null): LineLayerSpecification => ({
+export const hoverLayer = (sourceLayer: string, hoveredId: string | null): LineLayerSpecification => ({
   id: HOVER_LAYER_ID,
   type: 'line',
   source: SOURCE_ID,
+  'source-layer': sourceLayer,
   filter: idFilter(hoveredId),
   paint: { 'line-color': HOVER_COLOR, 'line-width': 1.5 },
 });
 
 /** Wide dark line under the lavender one, so the selection stands out on any fill. */
-export const outlineCasingLayer = (selectedId: string | null): LineLayerSpecification => ({
+export const outlineCasingLayer = (sourceLayer: string, selectedId: string | null): LineLayerSpecification => ({
   id: OUTLINE_CASING_LAYER_ID,
   type: 'line',
   source: SOURCE_ID,
+  'source-layer': sourceLayer,
   filter: selectedOutlineFilter(selectedId),
   paint: { 'line-color': CASING_COLOR, 'line-width': 5 },
 });
 
-export const outlineLayer = (selectedId: string | null): LineLayerSpecification => ({
+export const outlineLayer = (sourceLayer: string, selectedId: string | null): LineLayerSpecification => ({
   id: OUTLINE_LAYER_ID,
   type: 'line',
   source: SOURCE_ID,
+  'source-layer': sourceLayer,
   filter: selectedOutlineFilter(selectedId),
   paint: { 'line-color': CHANGE_COLORS.selected, 'line-width': 2.5 },
 });
 
-/** Thin dashed outline of the area the data covers. */
+/** Thin dashed outline of the area the data covers, drawn from a GeoJSON rectangle, not from the tiles. */
 export const coverageLayer = (): LineLayerSpecification => ({
   id: COVERAGE_LAYER_ID,
   type: 'line',

@@ -1,5 +1,6 @@
-// Writes a small sample data bundle in the format of docs/bundle-contract.md.
-// It stands in for the real bundle while the app is built.
+// Writes a small sample data bundle in the layout of docs/bundle-contract.md (M4: whole city): meta.json,
+// neighborhoods.json, timelines/<slug>.json, search.json and buildings.geojsonl. It stands in for the real bundle
+// in tests. It does not write buildings.pmtiles: that needs tippecanoe (`make tiles`), and no test reads it.
 //   node scripts/make-sample-data.mjs        writes to web/public/data/
 //   import { writeSampleBundle }             writes to any directory (the tests use a temp dir)
 // Deterministic: running it twice produces identical files. All names are made up.
@@ -215,6 +216,51 @@ function uuidLike(seed) {
 const buildingId = (index) => uuidLike(`sample-building-${index}`);
 const placeId = (buildingIndex, tenantIndex) => uuidLike(`sample-place-${buildingIndex}-${tenantIndex}`);
 
+// Two made-up neighborhoods, one per street (the first 12 buildings are on Valencia St). The slash in the second
+// name is there on purpose: the slug has to turn it into a dash.
+const NEIGHBORHOODS = [
+  { name: 'Valencia Corridor', buildings: (index) => index < 12 },
+  { name: 'Mission St/Lower Block', buildings: (index) => index >= 12 },
+];
+const slugify = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const neighborhoodOf = (index) => NEIGHBORHOODS.find(({ buildings }) => buildings(index)).name;
+
+const TILES = { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 12, maxzoom: 16 };
+
+/** West, south, east, north of every coordinate of the geometries, 6 decimals. */
+function boundsOf(geometries) {
+  const positions = geometries.flatMap((geometry) =>
+    (geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates).flatMap((polygon) => polygon.flat(1)),
+  );
+  const lons = positions.map(([lon]) => lon);
+  const lats = positions.map(([, lat]) => lat);
+  return [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)].map(round6);
+}
+
+// The shortest address without a unit marker, else the shortest of all; the first wins a tie (the contract's label rule).
+const UNIT_MARKER = /#|\b(?:apt|unit|ste|suite|fl|floor|rm|room)\b/i;
+function displayAddress(tenants) {
+  const addresses = tenants.map(({ address }) => address.trim()).filter((address) => address !== '');
+  const shortest = (list) => list.reduce((best, address) => (best === null || address.length < best.length ? address : best), null);
+  return shortest(addresses.filter((address) => !UNIT_MARKER.test(address))) ?? shortest(addresses);
+}
+
+/** Tenant counts of one year: arrivals have `start == year`, departures `end == year`, closed_unknown counts for neither. */
+function yearCounts(tenants, year) {
+  const counted = tenants.filter((tenant) => tenant.status !== 'closed_unknown');
+  const count = (list, key) => list.filter((tenant) => tenant[key] === year).length;
+  const storefronts = counted.filter((tenant) => tenant.storefront);
+  return {
+    year,
+    arrivals: count(counted, 'start'),
+    departures: count(counted, 'end'),
+    storefront_arrivals: count(storefronts, 'start'),
+    storefront_departures: count(storefronts, 'end'),
+  };
+}
+
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 function buildSampleBundle() {
   const places = layout();
   if (places.length !== SMALL_BUILDINGS.length) throw new Error('layout and tenant lists differ in length');
@@ -241,15 +287,50 @@ function buildSampleBundle() {
       }),
     );
     const storefronts = tenants.filter((tenant) => tenant.storefront);
+    const [west, south, east, north] = boundsOf([place.geometry]);
     const properties = { id: buildingId(index), n: tenants.length };
     for (const year of years) properties[`y${year}`] = yearCode(tenants, year);
     properties.ns = storefronts.length;
     for (const year of years) properties[`s${year}`] = yearCode(storefronts, year);
+    properties.nb = slugify(neighborhoodOf(index));
+    properties.cx = round6((west + east) / 2);
+    properties.cy = round6((south + north) / 2);
     return { feature: { type: 'Feature', properties, geometry: place.geometry }, tenants };
   });
-  entries.sort((a, b) => (a.feature.properties.id < b.feature.properties.id ? -1 : 1));
+  entries.sort((a, b) => compareText(a.feature.properties.id, b.feature.properties.id));
 
-  const timelines = Object.fromEntries(entries.map(({ feature, tenants }) => [feature.properties.id, tenants]));
+  const neighborhoods = NEIGHBORHOODS.map(({ name }) => {
+    const slug = slugify(name);
+    const own = entries.filter(({ feature }) => feature.properties.nb === slug);
+    const tenants = own.flatMap((entry) => entry.tenants);
+    return {
+      slug,
+      name,
+      bbox: boundsOf(own.map(({ feature }) => feature.geometry)),
+      buildings: own.length,
+      tenants: tenants.length,
+      years: years.map((year) => yearCounts(tenants, year)),
+    };
+  }).sort((a, b) => compareText(a.name, b.name));
+
+  const timelines = Object.fromEntries(
+    neighborhoods.map(({ slug }) => [
+      slug,
+      Object.fromEntries(
+        entries.filter(({ feature }) => feature.properties.nb === slug).map(({ feature, tenants }) => [feature.properties.id, tenants]),
+      ),
+    ]),
+  );
+
+  // One row per building that has an address, sorted by label (case-insensitive), then id.
+  const search = entries
+    .flatMap(({ feature, tenants }) => {
+      const label = displayAddress(tenants);
+      const { id, nb, cx, cy } = feature.properties;
+      return label === null ? [] : [[label, id, nb, cx, cy]];
+    })
+    .sort((a, b) => compareText(a[0].toLowerCase(), b[0].toLowerCase()) || compareText(a[1], b[1]));
+
   const meta = {
     area: 'mission',
     registry_as_of: REGISTRY_AS_OF,
@@ -258,18 +339,27 @@ function buildSampleBundle() {
     last_year: LAST_YEAR,
     building_count: entries.length,
     tenant_count: entries.reduce((sum, { tenants }) => sum + tenants.length, 0),
+    bbox: boundsOf(entries.map(({ feature }) => feature.geometry)),
+    tiles: TILES,
+    neighborhood_count: neighborhoods.length,
   };
-  const buildings = { type: 'FeatureCollection', features: entries.map(({ feature }) => feature) };
-  return { meta, buildings, timelines };
+  return { meta, neighborhoods, timelines, search, features: entries.map(({ feature }) => feature) };
 }
 
-/** Writes meta.json, buildings.geojson and timelines.json into `outDir` (created if needed). */
+const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value)}\n`);
+
+/**
+ * Writes meta.json, neighborhoods.json, timelines/<slug>.json, search.json and buildings.geojsonl (one feature per
+ * line) into `outDir` (created if needed). Returns the meta.
+ */
 export function writeSampleBundle(outDir) {
-  const { meta, buildings, timelines } = buildSampleBundle();
-  mkdirSync(outDir, { recursive: true });
+  const { meta, neighborhoods, timelines, search, features } = buildSampleBundle();
+  mkdirSync(join(outDir, 'timelines'), { recursive: true });
   writeFileSync(join(outDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
-  writeFileSync(join(outDir, 'buildings.geojson'), `${JSON.stringify(buildings)}\n`);
-  writeFileSync(join(outDir, 'timelines.json'), `${JSON.stringify(timelines)}\n`);
+  writeJson(join(outDir, 'neighborhoods.json'), neighborhoods);
+  for (const [slug, bySlug] of Object.entries(timelines)) writeJson(join(outDir, 'timelines', `${slug}.json`), bySlug);
+  writeJson(join(outDir, 'search.json'), search);
+  writeFileSync(join(outDir, 'buildings.geojsonl'), features.map((feature) => `${JSON.stringify(feature)}\n`).join(''));
   return meta;
 }
 
