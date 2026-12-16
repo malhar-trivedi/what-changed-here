@@ -1,6 +1,6 @@
 import { AttributionControl, Map as MapLibreMap, type PointLike } from 'maplibre-gl';
 import { useEffect, useRef } from 'react';
-import type { Meta, Selection } from '../data/types';
+import type { Bbox, Meta, Selection } from '../data/types';
 import { pickBuildingId, pickSelection } from '../lib/buildingId';
 import { buildingSourceSpec, registerPmtilesProtocol } from '../lib/buildingSource';
 import { selectionCamera } from '../lib/camera';
@@ -23,6 +23,12 @@ import {
   selectedOutlineFilter,
 } from '../lib/mapStyle';
 
+/** A request to show an area: the map fits `bbox` each time `nonce` is a new number, so the same area can be asked for again. */
+export type FocusBounds = { bbox: Bbox; nonce: number };
+
+/** Space left around a focused area, in pixels. */
+const FOCUS_PADDING_PX = 60;
+
 type Props = {
   /** Where the building tiles are, and the area of the data, which the map opens on. */
   meta: Meta;
@@ -33,6 +39,8 @@ type Props = {
   selection: Selection | null;
   /** The building under a click, or null for empty ground. */
   onSelect: (selection: Selection | null) => void;
+  /** An area to show, such as a neighborhood the user chose. Null or absent leaves the map where it is. */
+  focusBounds?: FocusBounds | null;
 };
 
 /** Whether the primary input can hover. jsdom has no matchMedia, so tests default to true. */
@@ -50,16 +58,18 @@ function flyTo(map: MapLibreMap, { cx, cy }: Selection) {
   );
 }
 
-export function MapView({ meta, year, storefrontOnly, selection, onSelect }: Props) {
+export function MapView({ meta, year, storefrontOnly, selection, onSelect, focusBounds = null }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  /** The map from its creation to its removal; the camera needs no style, so this is set before `load`. */
+  const mapRef = useRef<MapLibreMap | null>(null);
   /** The map once its style has loaded and the building layers exist; null before and after. */
   const readyMap = useRef<MapLibreMap | null>(null);
   /** Newest props, so the long-lived map callbacks never act on stale ones. */
-  const latest = useRef({ year, storefrontOnly, selection, onSelect });
+  const latest = useRef({ year, storefrontOnly, selection, onSelect, focusBounds });
   const selectedId = selection?.id ?? null;
 
   useEffect(() => {
-    latest.current = { year, storefrontOnly, selection, onSelect };
+    latest.current = { year, storefrontOnly, selection, onSelect, focusBounds };
   });
 
   useEffect(() => {
@@ -78,6 +88,7 @@ export function MapView({ meta, year, storefrontOnly, selection, onSelect }: Pro
       attributionControl: false,
     });
     map.addControl(new AttributionControl({ compact: true }), 'top-right');
+    mapRef.current = map;
     let disposed = false;
 
     map.on('load', () => {
@@ -138,6 +149,7 @@ export function MapView({ meta, year, storefrontOnly, selection, onSelect }: Pro
     return () => {
       disposed = true;
       readyMap.current = null;
+      mapRef.current = null;
       map.remove();
     };
   }, [meta]);
@@ -165,6 +177,13 @@ export function MapView({ meta, year, storefrontOnly, selection, onSelect }: Pro
     const current = latest.current.selection;
     if (map && current) flyTo(map, current);
   }, [selectedId]);
+
+  // Each new request fits the area in view. Nothing is fitted for a request already handled, or for none.
+  const focusNonce = focusBounds?.nonce;
+  useEffect(() => {
+    const requested = latest.current.focusBounds;
+    if (mapRef.current && requested) mapRef.current.fitBounds(requested.bbox, { padding: FOCUS_PADDING_PX });
+  }, [focusNonce]);
 
   return <div ref={containerRef} className="map" />;
 }

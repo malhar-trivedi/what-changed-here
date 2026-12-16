@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
     setPaintProperty = vi.fn();
     setFilter = vi.fn();
     easeTo = vi.fn();
+    fitBounds = vi.fn();
     zoom = 14.5;
     getZoom = () => this.zoom;
     getCanvas = () => this.canvas;
@@ -719,6 +720,73 @@ describe('MapView', () => {
     it('does not move at load when there is no selection', () => {
       const { map } = renderMap();
       map.emit('load');
+      expect(map.easeTo).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('focus bounds', () => {
+    const missionBbox: [number, number, number, number] = [-122.43, 37.74, -122.39, 37.77];
+    const sunsetBbox: [number, number, number, number] = [-122.51, 37.74, -122.46, 37.77];
+
+    it('leaves the opening fit alone when there are no focus bounds, before and after the style loads', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      expect(map.fitBounds).not.toHaveBeenCalled();
+      const withNull = renderMap({ focusBounds: null });
+      withNull.map.emit('load');
+      expect(withNull.map.fitBounds).not.toHaveBeenCalled();
+    });
+
+    it('fits the map to the bbox with 60 px of padding when focus bounds appear', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      expect(map.fitBounds).toHaveBeenCalledTimes(1);
+      expect(map.fitBounds).toHaveBeenCalledWith(missionBbox, { padding: 60 });
+    });
+
+    it('fits again whenever the nonce changes, even for the same bbox, and for each new bbox', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      update({ focusBounds: { bbox: missionBbox, nonce: 2 } });
+      update({ focusBounds: { bbox: sunsetBbox, nonce: 3 } });
+      expect(map.fitBounds.mock.calls).toEqual([
+        [missionBbox, { padding: 60 }],
+        [missionBbox, { padding: 60 }],
+        [sunsetBbox, { padding: 60 }],
+      ]);
+    });
+
+    it('does not fit again for the same nonce, whatever else changes', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      update({ year: 2021 });
+      update({ storefrontOnly: true });
+      update({ selection: selection('b1') });
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      expect(map.fitBounds).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not fit when the focus bounds are cleared', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      update({ focusBounds: null });
+      expect(map.fitBounds).toHaveBeenCalledTimes(1);
+    });
+
+    it('fits to bounds asked for before the style has loaded, as the camera needs no style', () => {
+      const { map, update } = renderMap();
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      expect(map.fitBounds).toHaveBeenCalledWith(missionBbox, { padding: 60 });
+    });
+
+    it('moves nothing else: no selection flight', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
       expect(map.easeTo).not.toHaveBeenCalled();
     });
   });
