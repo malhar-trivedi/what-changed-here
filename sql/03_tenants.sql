@@ -1,5 +1,5 @@
 -- One row per registry row matched to a building, with the tenant fields of the bundle contract
--- (docs/bundle-contract.md). Needs mission, reg_building, reg_place and places from 02_join.sql.
+-- (docs/bundle-contract.md). Needs scope, reg_building, reg_place and places from 02_join.sql.
 --   name:   dba_name; if blank or N/A the owner name; if that is blank too, '(unnamed)'
 --   status: closed_unknown when administratively closed (end is then null), closed when the row
 --           has an end date on or before the as-of date, else open
@@ -10,6 +10,8 @@
 --             3. the NAICS sector name of the first two digits of self_reported_naics_code, when
 --                the code is all digits and those two digits are a real sector
 --             4. null
+--   neighborhood: the registry neighborhoods_analysis_boundaries value of the row, as written; the
+--                 bundle gives each building the one most of its tenants hold (scripts/layout.py)
 --   place_status: the linked place's operating_status when it is open or permanently_closed;
 --                 null for any other value (Overture also has temporarily_closed) and when
 --                 the row is not linked
@@ -58,6 +60,7 @@ base AS (
          WHEN m.end_date IS NOT NULL THEN 'closed'
          ELSE 'open' END AS status,
     p.basic_category AS category,
+    m.hood AS neighborhood,
     rp.place_gers_id,
     CASE WHEN p.operating_status IN ('open', 'permanently_closed') THEN p.operating_status END
       AS place_status,
@@ -71,7 +74,7 @@ base AS (
     CASE WHEN lower(trim(m.lic_desc)) NOT IN ('', 'multiple') THEN lower(trim(m.lic_desc)) END
       AS license_text,
     nullif(trim(m.naics), '') AS naics_code
-  FROM mission m
+  FROM scope m
   JOIN reg_building rb USING (uniqueid)
   LEFT JOIN reg_place rp USING (uniqueid)
   LEFT JOIN places p ON p.id = rp.place_gers_id
@@ -86,6 +89,7 @@ SELECT
   ) AS type,
   b.place_gers_id,
   b.place_status,
+  b.neighborhood,
   b.storefront_override OR NOT b.storefront_signal AS storefront
 FROM base b
 LEFT JOIN sectors s
