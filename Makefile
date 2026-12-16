@@ -38,10 +38,12 @@ bundle:
 	$(PYTHON) scripts/bundle.py --db build/work.duckdb --out $(BUNDLE_DIR) --as-of $(AS_OF) --overture-release $(OVERTURE_RELEASE) --area $(AREA) --addresses data/$(AREA_PREFIX)_addresses.parquet
 
 # Zooms 11 to 16 with no feature dropped, so every building is in the tiles (bundle contract).
+# --no-tiny-polygon-reduction matters: without it tippecanoe merges the smallest buildings away at
+# the low zooms (13 of the 5,385 Mission buildings at zoom 11).
 tiles:
 	@command -v $(TIPPECANOE) >/dev/null 2>&1 || { echo "make tiles: $(TIPPECANOE) not found; install tippecanoe (brew install tippecanoe) or run make tiles TIPPECANOE=/path/to/tippecanoe" >&2; exit 1; }
 	@test -f $(BUNDLE_DIR)/buildings.geojsonl || { echo "make tiles: $(BUNDLE_DIR)/buildings.geojsonl not found; run make bundle first" >&2; exit 1; }
-	$(TIPPECANOE) -o $(BUNDLE_DIR)/buildings.pmtiles -l buildings -Z11 -z16 --no-feature-limit --no-tile-size-limit --force -q $(BUNDLE_DIR)/buildings.geojsonl
+	$(TIPPECANOE) -o $(BUNDLE_DIR)/buildings.pmtiles -l buildings -Z11 -z16 --no-feature-limit --no-tile-size-limit --no-tiny-polygon-reduction --force -q $(BUNDLE_DIR)/buildings.geojsonl
 
 publish:
 	@for name in $(PUBLISHED_FILES) timelines; do \

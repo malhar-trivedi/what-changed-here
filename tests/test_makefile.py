@@ -15,10 +15,13 @@ PUBLISHED = ["meta.json", "neighborhoods.json", "search.json", "buildings.pmtile
 pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
 needs_tippecanoe = pytest.mark.skipif(
     shutil.which("tippecanoe") is None, reason="tippecanoe is not installed")
+needs_tippecanoe_decode = pytest.mark.skipif(
+    shutil.which("tippecanoe") is None or shutil.which("tippecanoe-decode") is None,
+    reason="tippecanoe and tippecanoe-decode are not installed")
 
 
-def make(target, **variables):
-    args = ["make", "-C", str(REPO), target] + [f"{k}={v}" for k, v in variables.items()]
+def make(target, *options, **variables):
+    args = ["make", "-C", str(REPO), target, *options] + [f"{k}={v}" for k, v in variables.items()]
     return subprocess.run(args, capture_output=True, text=True)
 
 
@@ -121,3 +124,57 @@ def test_tiles_builds_a_pmtiles_archive_with_the_buildings_layer(tmp_path):
     header = (bundle / "buildings.pmtiles").read_bytes()[:127]
     assert header[:7] == b"PMTiles"
     assert (header[100], header[101]) == (11, 16)            # min and max zoom of the PMTiles v3 header
+
+
+def test_the_tiles_recipe_has_the_zooms_and_every_flag_of_the_bundle_contract(tmp_path):
+    """`make -n` prints the recipe without running it, so this needs no tippecanoe."""
+    run = make("tiles", "-n", BUNDLE_DIR=tmp_path)
+    assert run.returncode == 0, run.stderr
+    [command] = [line for line in run.stdout.splitlines() if line.startswith("tippecanoe ")]
+    assert command == (
+        f"tippecanoe -o {tmp_path}/buildings.pmtiles -l buildings -Z11 -z16 --no-feature-limit "
+        f"--no-tile-size-limit --no-tiny-polygon-reduction --force -q {tmp_path}/buildings.geojsonl")
+
+
+def tiny_and_big_buildings():
+    """GeoJSON features of 30 squares 2.5 m wide, about 9 m apart, and one 20 m building.
+
+    A 2.5 m footprint is smaller than a tile unit at zoom 11 and 12. Unless told not to
+    (--no-tiny-polygon-reduction) tippecanoe merges such polygons away: 4 of the 30 squares are
+    left at zoom 11 and 18 at zoom 12.
+    """
+    def square(building_id, lon, lat, size):
+        ring = [[lon, lat], [lon + size, lat], [lon + size, lat + size], [lon, lat + size],
+                [lon, lat]]
+        return {"type": "Feature", "properties": {"id": building_id},
+                "geometry": {"type": "Polygon", "coordinates": [ring]}}
+
+    tiny = [square(f"tiny{i:02d}", -122.42 + (i % 6) * 0.0001, 37.76 + (i // 6) * 0.0001, 0.00003)
+            for i in range(30)]
+    return tiny + [square("big", -122.41, 37.77, 0.0002)]
+
+
+def ids_by_zoom(pmtiles):
+    """{zoom: set of the `id` property of the features in that zoom's tiles}, by tippecanoe-decode."""
+    decoded = subprocess.run(["tippecanoe-decode", str(pmtiles)], capture_output=True, text=True,
+                             check=True).stdout
+    by_zoom = {}
+    for tile in json.loads(decoded)["features"]:
+        zoom = tile["properties"]["zoom"]
+        for layer in tile["features"]:
+            by_zoom.setdefault(zoom, set()).update(f["properties"]["id"] for f in layer["features"])
+    return by_zoom
+
+
+@needs_tippecanoe_decode
+def test_tiles_keep_every_building_at_every_zoom_even_the_tiny_ones(tmp_path):
+    features = tiny_and_big_buildings()
+    (tmp_path / "buildings.geojsonl").write_text(
+        "".join(json.dumps(feature) + "\n" for feature in features), encoding="utf-8")
+    run = make("tiles", BUNDLE_DIR=tmp_path)
+    assert run.returncode == 0, run.stderr
+    everything = {feature["properties"]["id"] for feature in features}
+    by_zoom = ids_by_zoom(tmp_path / "buildings.pmtiles")
+    assert sorted(by_zoom) == [11, 12, 13, 14, 15, 16]
+    assert {zoom: len(ids) for zoom, ids in by_zoom.items()} == {z: 31 for z in range(11, 17)}
+    assert all(ids == everything for ids in by_zoom.values())
