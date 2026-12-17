@@ -196,19 +196,29 @@ describe('top left column', () => {
 
   it('is a dark floating surface, like the panels: the box, the list and the picker', () => {
     const group = /(\.app-title,[^{]*)\{/.exec(css)?.[1] ?? '';
-    for (const selector of ['.address-input', '.address-list', '.neighborhood-picker']) expect(group).toContain(selector);
+    for (const selector of ['.address-input', '.address-list', '.address-status', '.neighborhood-picker']) expect(group).toContain(selector);
   });
 
   it('opens the list below the box, over what is under it', () => {
     expect(declarations(css, '.address-search')).toMatch(/position:\s*relative/);
     const list = declarations(css, '.address-list');
-    expect(list).toMatch(/position:\s*absolute/);
-    expect(list).toMatch(/top:\s*calc\(100% \+ \d+px\)/);
-    expect(list).toMatch(/z-index:\s*1/);
     expect(list).toMatch(/max-height:/);
     expect(list).toMatch(/overflow-y:\s*auto/);
-    // Opaque, because it opens over the picker.
-    expect(list).toMatch(/background:\s*var\(--panel-solid\)/);
+    // The list and the status message under the box open the same way: below it, over what is under it, and opaque
+    // because they open over the picker.
+    const opens = declarations(css, '.address-list, .address-status');
+    expect(opens).toMatch(/position:\s*absolute/);
+    expect(opens).toMatch(/top:\s*calc\(100% \+ \d+px\)/);
+    expect(opens).toMatch(/z-index:\s*1/);
+    expect(opens).toMatch(/background:\s*var\(--panel-solid\)/);
+  });
+
+  it('hides the status message while it has nothing to say, so the empty region takes no room', () => {
+    expect(declarations(css, '.address-status:empty')).toMatch(/display:\s*none/);
+  });
+
+  it('keeps the message paragraphs of the status flush: they are paragraphs, not list rows', () => {
+    expect(declarations(css, '.address-status .address-notice')).toMatch(/margin:\s*0/);
   });
 
   it('keeps the open list above the hint, which is a flex item with a z-index of its own', () => {

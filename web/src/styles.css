@@ -52,12 +52,13 @@ body,
   height: 100%;
 }
 
-/* Every floating surface: the title chip, the search box and its list, the picker, the legend, the slider panel, the building panel and the map error notice. */
+/* Every floating surface: the title chip, the search box with its list and its status message, the picker, the legend, the slider panel, the building panel and the map error notice. */
 .app-title,
 .map-error,
 .map-hint,
 .address-input,
 .address-list,
+.address-status,
 .neighborhood-picker,
 .legend-toggle,
 .legend-card,
@@ -186,7 +187,7 @@ body,
   }
 }
 
-/* The search box: a 44 px pill; its list opens below it. The z-index lifts the list over the hint, a flex item with a z-index of its own. */
+/* The search box: a 44 px pill; its list, or a message about the index, opens below it. The z-index lifts the list over the hint, a flex item with a z-index of its own. */
 .address-search {
   position: relative;
   z-index: 2;
@@ -209,23 +210,36 @@ body,
   opacity: 1;
 }
 
-.address-list {
+/* What opens under the box: the list of options, or a message about the index in its status element. It is opaque: it opens over the picker, and the panel color would let the picker show through. */
+.address-list,
+.address-status {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
   left: 0;
   z-index: 1;
-  max-height: min(480px, 70vh);
   margin: 0;
   padding: 4px;
-  overflow-y: auto;
-  list-style: none;
-  /* It opens over the picker, so it is opaque: the panel color would let the picker show through. */
   background: var(--panel-solid);
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
+}
+
+.address-list {
+  max-height: min(480px, 70vh);
+  overflow-y: auto;
+  list-style: none;
   scrollbar-width: thin;
   scrollbar-color: var(--muted) transparent;
+}
+
+/* The element stays in the page so a screen reader hears what is put in it; with nothing in it, it takes no room. */
+.address-status:empty {
+  display: none;
+}
+
+.address-status .address-notice {
+  margin: 0;
 }
 
 .address-option,

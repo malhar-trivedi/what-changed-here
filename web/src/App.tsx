@@ -99,7 +99,7 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
       />
       <h1 className="app-title">What Changed Here</h1>
       <div className="top-left">
-        <AddressSearch index={searchIndex} onSelect={handleSelect} />
+        <AddressSearch index={searchIndex} selectedId={selection?.id ?? null} onSelect={handleSelect} />
         <NeighborhoodPicker
           neighborhoods={neighborhoods}
           scope={scope}

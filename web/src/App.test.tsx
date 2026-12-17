@@ -1080,6 +1080,43 @@ describe('App', () => {
       expect(fetched('search.json')).toBe(2);
     });
 
+    it('empties the box when another building is picked on the map, or the panel is closed', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.focus(getSearch());
+      typeInSearch('2534 mis');
+      fireEvent.click(await screen.findByRole('option', { name: '2534 MISSION ST San Francisco CA 94110' }));
+      expect(getSearch()).toHaveValue('2534 MISSION ST San Francisco CA 94110');
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b1');
+
+      // The same building picked on the map: the box and the panel still agree.
+      fireEvent.click(screen.getByText('pick b1'));
+      expect(getSearch()).toHaveValue('2534 MISSION ST San Francisco CA 94110');
+      // Another building: they would disagree.
+      fireEvent.click(screen.getByText('pick b2'));
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b2');
+      expect(getSearch()).toHaveValue('');
+
+      typeInSearch('2534 mis');
+      fireEvent.click(await screen.findByRole('option', { name: '2534 MISSION ST San Francisco CA 94110' }));
+      expect(getSearch()).toHaveValue('2534 MISSION ST San Francisco CA 94110');
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+      expect(getSearch()).toHaveValue('');
+    });
+
+    it('leaves what the user is typing alone when a building is picked on the map', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.focus(getSearch());
+      typeInSearch('2534 mis');
+      await screen.findByRole('option', { name: /2534 MISSION ST/ });
+      fireEvent.click(screen.getByText('pick b2'));
+      expect(getSearch()).toHaveValue('2534 mis');
+    });
+
     it('closes its open list on Escape before it closes the building panel', async () => {
       stubData();
       render(<App />);
