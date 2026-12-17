@@ -15,9 +15,11 @@ import {
   MIN_ZOOM,
   OUTLINE_CASING_LAYER_ID,
   OUTLINE_LAYER_ID,
+  STYLE_URL,
   UNCHANGED_OPACITY,
   fillColorExpression,
   fillOpacityExpression,
+  firstSymbolLayerId,
   selectedOutlineFilter,
 } from './mapStyle';
 
@@ -199,5 +201,48 @@ describe('selectedOutlineFilter', () => {
 
   it('matches nothing when no building is selected', () => {
     expect(selectedOutlineFilter(null)).toEqual(['==', ['get', 'id'], '']);
+  });
+});
+
+describe('the basemap style', () => {
+  it('is the colorful OpenFreeMap Liberty style', () => {
+    expect(STYLE_URL).toBe('https://tiles.openfreemap.org/styles/liberty');
+  });
+});
+
+describe('firstSymbolLayerId', () => {
+  it('is undefined when the style has no layers', () => {
+    expect(firstSymbolLayerId([])).toBeUndefined();
+  });
+
+  it('is undefined when no layer is a symbol layer', () => {
+    expect(
+      firstSymbolLayerId([
+        { id: 'background', type: 'background' },
+        { id: 'water', type: 'fill' },
+        { id: 'roads', type: 'line' },
+      ]),
+    ).toBeUndefined();
+  });
+
+  it('is the id of a symbol layer in the middle of the style', () => {
+    expect(
+      firstSymbolLayerId([
+        { id: 'water', type: 'fill' },
+        { id: 'park-name', type: 'symbol' },
+        { id: 'roads', type: 'line' },
+      ]),
+    ).toBe('park-name');
+  });
+
+  it('is the id of the first of several symbol layers', () => {
+    expect(
+      firstSymbolLayerId([
+        { id: 'water', type: 'fill' },
+        { id: 'highway-shield', type: 'symbol' },
+        { id: 'roads', type: 'line' },
+        { id: 'place-label', type: 'symbol' },
+      ]),
+    ).toBe('highway-shield');
   });
 });

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import App from './App';
 import { clearTimelinesCache } from './data/useTimelines';
 import type { Bbox, Meta, Neighborhood, NeighborhoodYear, Selection, Tenant } from './data/types';
+import type { PlaceRow, PlaceSelection } from './lib/places';
 import type { SearchRow } from './lib/search';
 import { PLAYBACK_INTERVAL_MS } from './lib/playback';
 
@@ -20,6 +21,9 @@ vi.mock('./components/MapView', () => ({
     selection: Selection | null;
     onSelect: (selection: Selection | null) => void;
     focusBounds?: { bbox: Bbox; nonce: number } | null;
+    places?: { rows: unknown[] | null; group: number | null; visible: boolean };
+    selectedPlace?: { i: number } | null;
+    onSelectPlace?: (place: PlaceSelection | null) => void;
   }) => (
     <div
       data-testid="map"
@@ -31,10 +35,17 @@ vi.mock('./components/MapView', () => ({
       data-bbox={props.meta.bbox.join(',')}
       data-focus-bbox={props.focusBounds?.bbox.join(',') ?? ''}
       data-focus-nonce={props.focusBounds?.nonce ?? ''}
+      data-place-rows={props.places?.rows?.length ?? ''}
+      data-place-group={String(props.places?.group ?? '')}
+      data-places-visible={String(props.places?.visible)}
+      data-selected-place={props.selectedPlace?.i ?? ''}
     >
       <button onClick={() => props.onSelect(pickable.b1!)}>pick b1</button>
       <button onClick={() => props.onSelect(pickable.b2!)}>pick b2</button>
       <button onClick={() => props.onSelect(null)}>pick nothing</button>
+      <button onClick={() => props.onSelectPlace?.({ i: 1, cx: -122.4141, cy: 37.7623 })}>pick place 1</button>
+      <button onClick={() => props.onSelectPlace?.({ i: 0, cx: -122.4192, cy: 37.7568 })}>pick place 0</button>
+      <button onClick={() => props.onSelectPlace?.(null)}>clear place</button>
     </div>
   ),
 }));
@@ -140,6 +151,21 @@ const neighborhoods: Neighborhood[] = [
 const searchRows: SearchRow[] = [
   ['1 OTHER ST San Francisco CA 94110', 'b2', 'soma', -122.4, 37.78],
   ['2534 MISSION ST San Francisco CA 94110', 'b1', 'mission', -122.4148, 37.7599],
+];
+
+const placesMeta: Meta = {
+  ...meta,
+  places: {
+    file: 'places.json',
+    count: 2,
+    min_confidence: 0.6,
+    groups: ['Food & Drink', 'Shopping', 'Arts & Sights', 'Parks & Recreation', 'Everything else'],
+  },
+};
+
+const placeRows: PlaceRow[] = [
+  [-122.4192, 37.7568, 0, 'Foreign Cinema', 'Restaurant', '2534 Mission St, San Francisco', '+14156247559', 'https://x.com'],
+  [-122.4141, 37.7623, 3, 'Dolores Park', null, null, null, null],
 ];
 
 const files: Record<string, unknown> = {
@@ -997,6 +1023,372 @@ describe('App', () => {
       choose('mission');
       choose('');
       expect(fetchMock.mock.calls.length).toBe(calls);
+    });
+  });
+
+  describe('places', () => {
+    const withPlaces = { overrides: { 'meta.json': placesMeta, 'places.json': placeRows } };
+    const mapOf = () => screen.getByTestId('map');
+
+    it('selecting a place clears the building selection and closes the building panel', async () => {
+      stubData();
+      render(<App />);
+      await pick('pick b1');
+      expect(mapOf()).toHaveAttribute('data-selected', 'b1');
+      expect(panelOf()).toBeInTheDocument();
+
+      fireEvent.click(screen.getByText('pick place 1'));
+      expect(mapOf()).toHaveAttribute('data-selected', '');
+      expect(mapOf()).toHaveAttribute('data-selected-place', '1');
+      expect(screen.queryByRole('complementary', { name: 'Building details' })).not.toBeInTheDocument();
+    });
+
+    it('selecting a building clears the place selection', async () => {
+      stubData();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick place 1'));
+      expect(mapOf()).toHaveAttribute('data-selected-place', '1');
+
+      await pick('pick b2');
+      expect(mapOf()).toHaveAttribute('data-selected', 'b2');
+      expect(mapOf()).toHaveAttribute('data-selected-place', '');
+    });
+
+    it('a click on empty ground clears the place, and the building', async () => {
+      stubData();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick place 0'));
+      fireEvent.click(screen.getByText('pick nothing'));
+      expect(mapOf()).toHaveAttribute('data-selected-place', '');
+      expect(mapOf()).toHaveAttribute('data-selected', '');
+    });
+
+    it('moves from one place to another', async () => {
+      stubData();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick place 1'));
+      fireEvent.click(screen.getByText('pick place 0'));
+      expect(mapOf()).toHaveAttribute('data-selected-place', '0');
+    });
+
+    it('reporting no place clears the place and leaves the building selection as it is', async () => {
+      stubData();
+      render(<App />);
+      await pick('pick b1');
+      fireEvent.click(screen.getByText('clear place'));
+      expect(mapOf()).toHaveAttribute('data-selected', 'b1');
+      fireEvent.click(screen.getByText('pick place 1'));
+      fireEvent.click(screen.getByText('clear place'));
+      expect(mapOf()).toHaveAttribute('data-selected-place', '');
+      expect(mapOf()).toHaveAttribute('data-selected', '');
+    });
+
+    it('a building found by address clears the place selection', async () => {
+      stubData();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick place 1'));
+      const search = screen.getByRole('combobox', { name: 'Search address' });
+      fireEvent.focus(search);
+      fireEvent.change(search, { target: { value: '2534 mis' } });
+      fireEvent.click(await screen.findByRole('option', { name: '2534 MISSION ST San Francisco CA 94110' }));
+      expect(mapOf()).toHaveAttribute('data-selected', 'b1');
+      expect(mapOf()).toHaveAttribute('data-selected-place', '');
+    });
+
+    it('does not count a place as the first building picked: the invitation to click a building stays', async () => {
+      stubData();
+      render(<App />);
+      fireEvent.click(await screen.findByText('pick place 1'));
+      expect(screen.getByTestId('map-hint')).toBeInTheDocument();
+    });
+
+    it('asks for no places and gives the map none when the bundle has no places', async () => {
+      const { fetched } = stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      await settle();
+      expect(fetched('places.json')).toBe(0);
+      expect(mapOf()).toHaveAttribute('data-place-rows', '');
+    });
+
+    it('fetches places.json once the bundle says it has places, after the two files of the start, and gives the rows to the map', async () => {
+      const { fetchMock, fetched } = stubData(withPlaces);
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', '2'));
+      expect(fetched('places.json')).toBe(1);
+      expect(fetchMock.mock.calls.map(([url]) => url.split('/data/')[1])).toEqual(['meta.json', 'neighborhoods.json', 'places.json']);
+    });
+
+    it('starts with the places on and every group shown', async () => {
+      stubData(withPlaces);
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      expect(mapOf()).toHaveAttribute('data-places-visible', 'true');
+      expect(mapOf()).toHaveAttribute('data-place-group', '');
+    });
+
+    it('keeps the buildings map working while places.json is slow: the map has no rows yet', async () => {
+      const { release } = stubData({ ...withPlaces, hold: ['places.json'] });
+      render(<App />);
+      await pick('pick b1');
+      expect(mapOf()).toHaveAttribute('data-place-rows', '');
+      expect(panelOf()).toBeInTheDocument();
+      release('places.json');
+      await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', '2'));
+    });
+
+    it('keeps the buildings map working when places.json fails, and does not ask again by itself', async () => {
+      const { fetched } = stubData({ ...withPlaces, failures: { 'places.json': Infinity } });
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      await settle();
+      expect(mapOf()).toHaveAttribute('data-place-rows', '');
+      await pick('pick b1');
+      expect(panelOf()).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(fetched('places.json')).toBe(1);
+    });
+
+    describe('the chips', () => {
+      const chipRow = () => screen.getByRole('group', { name: 'Places on the map' });
+      const chipNamed = (name: string) => within(chipRow()).getByRole('button', { name });
+
+      it('shows neither chips nor card when the bundle has no places', async () => {
+        stubData();
+        render(<App />);
+        fireEvent.click(await screen.findByText('pick place 1'));
+        expect(screen.queryByRole('group', { name: 'Places on the map' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Places' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('complementary', { name: 'Place details' })).not.toBeInTheDocument();
+      });
+
+      /** The places have arrived, so the groups are offered. */
+      const arrived = () => waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', '2'));
+
+      it('shows the Places toggle on, and All, when the bundle has places', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await arrived();
+        expect(chipNamed('Places')).toHaveAttribute('aria-pressed', 'true');
+        expect(chipNamed('All')).toHaveAttribute('aria-pressed', 'true');
+        expect(within(chipRow()).getAllByRole('button')).toHaveLength(7);
+      });
+
+      it('passes the chosen group to the map, and All as no group', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await arrived();
+        fireEvent.click(chipNamed('Shopping'));
+        expect(mapOf()).toHaveAttribute('data-place-group', '1');
+        expect(chipNamed('Shopping')).toHaveAttribute('aria-pressed', 'true');
+        expect(chipNamed('All')).toHaveAttribute('aria-pressed', 'false');
+        fireEvent.click(chipNamed('Food & Drink'));
+        expect(mapOf()).toHaveAttribute('data-place-group', '0');
+        fireEvent.click(chipNamed('All'));
+        expect(mapOf()).toHaveAttribute('data-place-group', '');
+        expect(chipNamed('All')).toHaveAttribute('aria-pressed', 'true');
+      });
+
+      it('shows a chip for a group that has no places, the map shows nothing for it, and there is no error', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await arrived();
+        fireEvent.click(chipNamed('Everything else'));
+        expect(mapOf()).toHaveAttribute('data-place-group', '4');
+        expect(chipNamed('Everything else')).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.queryByText('Places are unavailable.')).not.toBeInTheDocument();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
+
+      it('hides the dots when the toggle is pressed, and the other chips with them, and shows them again', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await arrived();
+        fireEvent.click(chipNamed('Parks & Recreation'));
+        fireEvent.click(chipNamed('Places'));
+        expect(mapOf()).toHaveAttribute('data-places-visible', 'false');
+        expect(chipNamed('Places')).toHaveAttribute('aria-pressed', 'false');
+        expect(within(chipRow()).getAllByRole('button')).toHaveLength(1);
+        fireEvent.click(chipNamed('Places'));
+        expect(mapOf()).toHaveAttribute('data-places-visible', 'true');
+        expect(within(chipRow()).getAllByRole('button')).toHaveLength(7);
+        // The group that was chosen is still the one.
+        expect(mapOf()).toHaveAttribute('data-place-group', '3');
+        expect(chipNamed('Parks & Recreation')).toHaveAttribute('aria-pressed', 'true');
+      });
+
+      it('does not fetch the places again when they are switched off and on', async () => {
+        const { fetched } = stubData(withPlaces);
+        render(<App />);
+        await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', '2'));
+        fireEvent.click(chipNamed('Places'));
+        fireEvent.click(chipNamed('Places'));
+        await settle();
+        expect(fetched('places.json')).toBe(1);
+      });
+
+      it('says that the places load, offers no group yet, and the map keeps working', async () => {
+        const { release } = stubData({ ...withPlaces, hold: ['places.json'] });
+        render(<App />);
+        await screen.findByRole('slider', { name: 'Year' });
+        expect(within(chipRow()).getByRole('status')).toHaveTextContent('Loading places…');
+        expect(within(chipRow()).getAllByRole('button')).toHaveLength(1);
+        release('places.json');
+        await waitFor(() => expect(within(chipRow()).getByRole('status')).toBeEmptyDOMElement());
+        expect(mapOf()).toHaveAttribute('data-place-rows', '2');
+        expect(within(chipRow()).getAllByRole('button')).toHaveLength(7);
+      });
+
+      it('says that the places are unavailable, with Retry, and asks again only when Retry is pressed', async () => {
+        const { fetched } = stubData({ ...withPlaces, failures: { 'places.json': 1 } });
+        render(<App />);
+        await waitFor(() => expect(within(chipRow()).getByRole('status')).toHaveTextContent('Places are unavailable.'));
+        await settle();
+        expect(fetched('places.json')).toBe(1);
+        expect(mapOf()).toHaveAttribute('data-place-rows', '');
+        expect(within(chipRow()).queryByRole('button', { name: 'All' })).not.toBeInTheDocument();
+        fireEvent.click(within(chipRow()).getByRole('button', { name: 'Retry' }));
+        await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', '2'));
+        expect(fetched('places.json')).toBe(2);
+        expect(within(chipRow()).getByRole('status')).toBeEmptyDOMElement();
+        expect(within(chipRow()).queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+      });
+    });
+
+    describe('the card', () => {
+      const cardOf = () => screen.getByRole('complementary', { name: 'Place details' });
+      const noCard = () => expect(screen.queryByRole('complementary', { name: 'Place details' })).not.toBeInTheDocument();
+      const chipNamed = (name: string) => within(screen.getByRole('group', { name: 'Places on the map' })).getByRole('button', { name });
+      /** Picks a place on the stand-in map, once the places have arrived. */
+      const pickPlace = async (label: 'pick place 0' | 'pick place 1') => {
+        await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', '2'));
+        fireEvent.click(screen.getByText(label));
+      };
+
+      it('opens for the chosen place, with its details and the release of the data', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pickPlace('pick place 0');
+        const card = cardOf();
+        expect(within(card).getByRole('heading', { name: 'Foreign Cinema' })).toBeInTheDocument();
+        expect(within(card).getByText('Food & Drink')).toBeInTheDocument();
+        expect(within(card).getByText('2534 Mission St, San Francisco')).toBeInTheDocument();
+        expect(within(card).getByRole('link', { name: '(415) 624-7559' })).toHaveAttribute('href', 'tel:+14156247559');
+        expect(within(card).getByRole('link', { name: 'x.com' })).toHaveAttribute('href', 'https://x.com/');
+        expect(within(card).getByText('From Overture Maps, release 2026-11-18.0. Shown for today, not for the selected year.')).toBeInTheDocument();
+      });
+
+      it('shows a place with only a name, with no empty lines', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pickPlace('pick place 1');
+        expect(within(cardOf()).getByRole('heading', { name: 'Dolores Park' })).toBeInTheDocument();
+        expect(within(cardOf()).getByText('Parks & Recreation')).toBeInTheDocument();
+        expect(within(cardOf()).queryByRole('link')).not.toBeInTheDocument();
+      });
+
+      it('takes the place of the building panel, and the building panel takes its place back', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pick('pick b1');
+        expect(panelOf()).toBeInTheDocument();
+        noCard();
+        await pickPlace('pick place 1');
+        expect(cardOf()).toBeInTheDocument();
+        expect(screen.queryByRole('complementary', { name: 'Building details' })).not.toBeInTheDocument();
+        expect(screen.getAllByRole('complementary')).toHaveLength(1);
+        await pick('pick b2');
+        noCard();
+        expect(panelOf()).toBeInTheDocument();
+      });
+
+      it('moves from one place to another', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pickPlace('pick place 1');
+        fireEvent.click(screen.getByText('pick place 0'));
+        expect(within(cardOf()).getByRole('heading', { name: 'Foreign Cinema' })).toBeInTheDocument();
+        expect(screen.getAllByRole('complementary')).toHaveLength(1);
+      });
+
+      it('closes from the × button, and clears the place on the map', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pickPlace('pick place 0');
+        expect(mapOf()).toHaveAttribute('data-selected-place', '0');
+        fireEvent.click(within(cardOf()).getByRole('button', { name: 'Close' }));
+        noCard();
+        expect(mapOf()).toHaveAttribute('data-selected-place', '');
+      });
+
+      it('closes with Escape, and clears the place on the map', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pickPlace('pick place 1');
+        fireEvent.keyDown(document, { key: 'Escape' });
+        noCard();
+        expect(mapOf()).toHaveAttribute('data-selected-place', '');
+      });
+
+      it('closes when empty ground is clicked, and when a building is', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pickPlace('pick place 1');
+        fireEvent.click(screen.getByText('pick nothing'));
+        noCard();
+        fireEvent.click(screen.getByText('pick place 1'));
+        await pick('pick b1');
+        noCard();
+      });
+
+      it('has no card until the places have arrived, and then shows the place that was chosen', async () => {
+        const { release } = stubData({ ...withPlaces, hold: ['places.json'] });
+        render(<App />);
+        fireEvent.click(await screen.findByText('pick place 1'));
+        noCard();
+        release('places.json');
+        expect(await screen.findByRole('complementary', { name: 'Place details' })).toBeInTheDocument();
+      });
+
+      it('shows no card for a place the rows do not have', async () => {
+        stubData({ overrides: { 'meta.json': placesMeta, 'places.json': [placeRows[1]] } });
+        render(<App />);
+        await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', '1'));
+        fireEvent.click(screen.getByText('pick place 1'));
+        noCard();
+      });
+
+      it('closes when the places are switched off', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pickPlace('pick place 1');
+        fireEvent.click(chipNamed('Places'));
+        noCard();
+        expect(mapOf()).toHaveAttribute('data-selected-place', '');
+      });
+
+      it('closes when another group is chosen that the place is not in, and stays for its own group and for All', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pickPlace('pick place 1');
+        fireEvent.click(chipNamed('Parks & Recreation'));
+        expect(cardOf()).toBeInTheDocument();
+        fireEvent.click(chipNamed('All'));
+        expect(cardOf()).toBeInTheDocument();
+        fireEvent.click(chipNamed('Shopping'));
+        noCard();
+        expect(mapOf()).toHaveAttribute('data-selected-place', '');
+      });
+
+      it('leaves the building selection alone when a group is chosen', async () => {
+        stubData(withPlaces);
+        render(<App />);
+        await pick('pick b1');
+        fireEvent.click(chipNamed('Shopping'));
+        expect(mapOf()).toHaveAttribute('data-selected', 'b1');
+        expect(panelOf()).toBeInTheDocument();
+      });
     });
   });
 

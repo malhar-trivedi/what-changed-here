@@ -1,3 +1,4 @@
+import type { PlaceRow } from '../lib/places';
 import type { SearchRow } from '../lib/search';
 import type { Meta, Neighborhood, NeighborhoodYear, Tenant, Timelines } from './types';
 
@@ -22,6 +23,14 @@ const isTiles = (value: unknown): boolean =>
   isNumber(value.minzoom) &&
   isNumber(value.maxzoom);
 
+const isPlacesInfo = (value: unknown): boolean =>
+  isObject(value) &&
+  isString(value.file) &&
+  isNumber(value.count) &&
+  isNumber(value.min_confidence) &&
+  Array.isArray(value.groups) &&
+  value.groups.every(isString);
+
 export function isMeta(value: unknown): value is Meta {
   return (
     isObject(value) &&
@@ -35,7 +44,9 @@ export function isMeta(value: unknown): value is Meta {
     isNumber(value.tenant_count) &&
     isBbox(value.bbox) &&
     isTiles(value.tiles) &&
-    isNumber(value.neighborhood_count)
+    isNumber(value.neighborhood_count) &&
+    // Absent in a bundle from before M4b, which then has no places layer.
+    (value.places === undefined || isPlacesInfo(value.places))
   );
 }
 
@@ -105,4 +116,23 @@ const isSearchRow = (value: unknown): value is SearchRow =>
 /** search.json: a list of `[label, id, nb, cx, cy]` rows. */
 export function isSearchRows(value: unknown): value is SearchRow[] {
   return Array.isArray(value) && value.every(isSearchRow);
+}
+
+const isPlaceRow = (value: unknown): value is PlaceRow =>
+  Array.isArray(value) &&
+  value.length === 8 &&
+  isNumber(value[0]) &&
+  isNumber(value[1]) &&
+  Number.isInteger(value[2]) &&
+  (value[2] as number) >= 0 &&
+  (value[2] as number) <= 4 &&
+  isString(value[3]) &&
+  isNullOr(isString)(value[4]) &&
+  isNullOr(isString)(value[5]) &&
+  isNullOr(isString)(value[6]) &&
+  isNullOr(isString)(value[7]);
+
+/** places.json: a list of `[lon, lat, group, name, category, address, phone, website]` rows, groups 0 to 4. */
+export function isPlaceRows(value: unknown): value is PlaceRow[] {
+  return Array.isArray(value) && value.every(isPlaceRow);
 }

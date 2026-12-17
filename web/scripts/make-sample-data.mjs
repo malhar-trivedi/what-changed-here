@@ -1,5 +1,5 @@
 // Writes a small sample data bundle in the layout of docs/bundle-contract.md (M4: whole city): meta.json,
-// neighborhoods.json, timelines/<slug>.json, search.json and buildings.geojsonl. It stands in for the real bundle
+// neighborhoods.json, timelines/<slug>.json, search.json, places.json (M4b) and buildings.geojsonl. It stands in for the real bundle
 // in tests. It does not write buildings.pmtiles: that needs tippecanoe (`make tiles`), and no test reads it.
 //   node scripts/make-sample-data.mjs        writes to web/public/data/
 //   import { writeSampleBundle }             writes to any directory (the tests use a temp dir)
@@ -261,6 +261,56 @@ function yearCounts(tenants, year) {
 
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+// --- Places (places.json, M4b) -------------------------------------------------------------
+
+const PLACE_GROUP_NAMES = ['Food & Drink', 'Shopping', 'Arts & Sights', 'Parks & Recreation', 'Everything else'];
+const MIN_CONFIDENCE = 0.6;
+
+// Rows [lon, lat, group, name, category, address, phone, website] that the card has to cope with: a missing field,
+// a website that is no web address, HTML and quotes in a name and an address, a phone outside the US. Made up.
+const HAND_PLACES = [
+  [-122.4195, 37.7581, 0, 'Marigold Cafe', 'Cafe', '1100 Valencia St, San Francisco', '+14155550101', 'https://marigold.example.com'],
+  [-122.4206, 37.7611, 0, 'Saffron Kitchen', 'Indian Restaurant', '1205 Valencia St, San Francisco', '+14155550102', 'saffron.example.com/menu'],
+  [-122.4188, 37.7559, 0, 'Tide Tea', 'Tea Room', null, null, null],
+  [-122.4198, 37.7569, 1, 'Lumen Books', 'Bookstore', '1060 Valencia St, San Francisco', '+14155550103', 'https://lumen.example.com'],
+  [-122.4201, 37.7576, 1, '<b>Bold & "Quoted" Books</b>', 'Used Bookstore', '"Rear" Entrance, 1 A St, San Francisco', '+14155550104', 'http://quoted.example.com/?a=1&b=2'],
+  [-122.4182, 37.7603, 2, 'Foreign Matters Gallery', 'Art Gallery', '2534 Mission St, San Francisco', '+442071234567', 'javascript:alert(1)'],
+  [-122.4179, 37.7591, 2, 'Plaza Mural', null, null, null, 'none'],
+  [-122.4214, 37.7592, 3, 'Dolores Park', 'Park', null, null, null],
+  [-122.4175, 37.7586, 3, 'Iron Gym', 'Gym', '2929 Mission St, San Francisco', '+14155550105', 'https://irongym.example.com'],
+  [-122.4191, 37.7624, 4, 'Harbor Dental', 'Dentist', '3000 Mission St, San Francisco', '+14155550106', 'https://harbor.example.com'],
+  [-122.4188, 37.7597, 4, 'Granite Bank', null, '3100 Mission St, San Francisco', '+14155550107', null],
+];
+
+// A grid of places, eight across and five down, a group to each: close enough to join clusters at city zoom.
+const GRID_PLACES = Array.from({ length: 40 }, (_, n) => {
+  const group = n % 5;
+  const prefix = ['Corner Diner', 'Corner Shop', 'Corner Theater', 'Corner Court', 'Corner Office'][group];
+  return [
+    round6(-122.423 + (n % 8) * 0.0009),
+    round6(37.754 + Math.floor(n / 8) * 0.0021),
+    group,
+    `${prefix} ${n}`,
+    ['Restaurant', 'Clothing Store', 'Theater', 'Playground', 'Office'][group],
+    `${100 + n} Sample St, San Francisco`,
+    n % 3 === 0 ? null : `+1415555${String(1000 + n)}`,
+    n % 4 === 0 ? null : `https://corner${n}.example.com`,
+  ];
+});
+
+const compareNumber = (a, b) => a - b;
+
+/** The sample's places.json rows, sorted as the contract says: group, name (case-insensitive), lon, lat. */
+function buildSamplePlaces() {
+  return [...HAND_PLACES, ...GRID_PLACES].sort(
+    (a, b) =>
+      compareNumber(a[2], b[2]) ||
+      compareText(a[3].toLowerCase(), b[3].toLowerCase()) ||
+      compareNumber(a[0], b[0]) ||
+      compareNumber(a[1], b[1]),
+  );
+}
+
 function buildSampleBundle() {
   const places = layout();
   if (places.length !== SMALL_BUILDINGS.length) throw new Error('layout and tenant lists differ in length');
@@ -331,6 +381,7 @@ function buildSampleBundle() {
     })
     .sort((a, b) => compareText(a[0].toLowerCase(), b[0].toLowerCase()) || compareText(a[1], b[1]));
 
+  const placeRows = buildSamplePlaces();
   const meta = {
     area: 'mission',
     registry_as_of: REGISTRY_AS_OF,
@@ -342,23 +393,25 @@ function buildSampleBundle() {
     bbox: boundsOf(entries.map(({ feature }) => feature.geometry)),
     tiles: TILES,
     neighborhood_count: neighborhoods.length,
+    places: { file: 'places.json', count: placeRows.length, min_confidence: MIN_CONFIDENCE, groups: PLACE_GROUP_NAMES },
   };
-  return { meta, neighborhoods, timelines, search, features: entries.map(({ feature }) => feature) };
+  return { meta, neighborhoods, timelines, search, places: placeRows, features: entries.map(({ feature }) => feature) };
 }
 
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value)}\n`);
 
 /**
- * Writes meta.json, neighborhoods.json, timelines/<slug>.json, search.json and buildings.geojsonl (one feature per
- * line) into `outDir` (created if needed). Returns the meta.
+ * Writes meta.json, neighborhoods.json, timelines/<slug>.json, search.json, places.json and buildings.geojsonl (one
+ * feature per line) into `outDir` (created if needed). Returns the meta.
  */
 export function writeSampleBundle(outDir) {
-  const { meta, neighborhoods, timelines, search, features } = buildSampleBundle();
+  const { meta, neighborhoods, timelines, search, places, features } = buildSampleBundle();
   mkdirSync(join(outDir, 'timelines'), { recursive: true });
   writeFileSync(join(outDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
   writeJson(join(outDir, 'neighborhoods.json'), neighborhoods);
   for (const [slug, bySlug] of Object.entries(timelines)) writeJson(join(outDir, 'timelines', `${slug}.json`), bySlug);
   writeJson(join(outDir, 'search.json'), search);
+  writeJson(join(outDir, 'places.json'), places);
   writeFileSync(join(outDir, 'buildings.geojsonl'), features.map((feature) => `${JSON.stringify(feature)}\n`).join(''));
   return meta;
 }
