@@ -1,5 +1,5 @@
 import { AttributionControl, Map as MapLibreMap, type PointLike } from 'maplibre-gl';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Bbox, Meta, Selection } from '../data/types';
 import { pickBuildingId, pickSelection } from '../lib/buildingId';
 import { buildingSourceSpec, registerPmtilesProtocol } from '../lib/buildingSource';
@@ -67,6 +67,8 @@ export function MapView({ meta, year, storefrontOnly, selection, onSelect, focus
   /** Newest props, so the long-lived map callbacks never act on stale ones. */
   const latest = useRef({ year, storefrontOnly, selection, onSelect, focusBounds });
   const selectedId = selection?.id ?? null;
+  /** The buildings source reported an error and has not loaded since: the map would show no buildings and say nothing. */
+  const [tilesFailed, setTilesFailed] = useState(false);
 
   useEffect(() => {
     latest.current = { year, storefrontOnly, selection, onSelect, focusBounds };
@@ -107,6 +109,16 @@ export function MapView({ meta, year, storefrontOnly, selection, onSelect, focus
       readyMap.current = map;
       // A building picked while the style was still loading has had no flight yet.
       if (current) flyTo(map, current);
+    });
+
+    // A failed buildings source (a missing or unreadable pmtiles file) leaves a basemap with nothing on it, so it is
+    // said out loud. Errors of the basemap are its own business. A source that loads afterwards, such as after a
+    // transient network error, takes the notice away again.
+    map.on('error', (event) => {
+      if ((event as { sourceId?: string }).sourceId === SOURCE_ID) setTilesFailed(true);
+    });
+    map.on('sourcedata', (event) => {
+      if (event.sourceId === SOURCE_ID && map.isSourceLoaded(SOURCE_ID)) setTilesFailed(false);
     });
 
     // A click only reports what is under it; the parent makes it the selection, and the effect below flies there.
@@ -185,5 +197,17 @@ export function MapView({ meta, year, storefrontOnly, selection, onSelect, focus
     if (mapRef.current && requested) mapRef.current.fitBounds(requested.bbox, { padding: FOCUS_PADDING_PX });
   }, [focusNonce]);
 
-  return <div ref={containerRef} className="map" />;
+  return (
+    <>
+      <div ref={containerRef} className="map" />
+      {tilesFailed && (
+        <div className="map-error" role="alert">
+          <p>Could not load the buildings map.</p>
+          <button type="button" className="map-error-reload" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </div>
+      )}
+    </>
+  );
 }

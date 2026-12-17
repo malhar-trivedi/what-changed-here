@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import type { Meta, Selection } from '../data/types';
 import { boundsRectangle } from '../lib/geometry';
@@ -34,6 +34,9 @@ const mocks = vi.hoisted(() => {
     zoom = 14.5;
     getZoom = () => this.zoom;
     getCanvas = () => this.canvas;
+    /** Whether the buildings source has no request outstanding, as `map.isSourceLoaded` answers. */
+    sourceLoaded = false;
+    isSourceLoaded = vi.fn((_id: string) => this.sourceLoaded);
     queryRenderedFeatures = vi.fn((_point?: unknown, _options?: unknown) => this.queryResult);
     remove = vi.fn();
     emit(type: string, layer: string | null = null, event: unknown = {}) {
@@ -788,6 +791,103 @@ describe('MapView', () => {
       map.emit('load');
       update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
       expect(map.easeTo).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the buildings tiles fail to load', () => {
+    const failure = (sourceId?: string) => ({ error: new Error('Failed to fetch'), ...(sourceId ? { sourceId } : {}) });
+    const emitError = (map: ReturnType<typeof lastMap>, sourceId?: string) =>
+      act(() => map.emit('error', null, failure(sourceId)));
+    const emitSourceData = (map: ReturnType<typeof lastMap>, sourceId: string, loaded: boolean) =>
+      act(() => {
+        map.sourceLoaded = loaded;
+        map.emit('sourcedata', null, { sourceId, isSourceLoaded: loaded });
+      });
+
+    it('shows nothing while the tiles are fine', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('says the buildings map could not be loaded, with a Reload button, when the buildings source reports an error', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('Could not load the buildings map.');
+      expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    });
+
+    it('shows it for an error that arrives before the style has loaded, since the source may be what failed', () => {
+      const { map } = renderMap();
+      emitError(map, 'buildings');
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    });
+
+    it('reloads the page when Reload is pressed', () => {
+      const reload = vi.fn();
+      vi.stubGlobal('location', { ...window.location, reload });
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays silent for errors of other sources, such as the basemap or the coverage outline, and for errors of none', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'openmaptiles');
+      emitError(map, 'coverage');
+      emitError(map);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('listens on the map, not on a layer', () => {
+      const { map } = renderMap();
+      expect(map.handlers.filter(({ type }) => type === 'error')).toEqual([
+        { type: 'error', layer: null, handler: expect.any(Function) },
+      ]);
+    });
+
+    it('goes away again when the buildings source later finishes loading', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      emitSourceData(map, 'buildings', true);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(map.isSourceLoaded).toHaveBeenCalledWith('buildings');
+    });
+
+    it('stays while the buildings source is still loading, and for the data of other sources', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      emitSourceData(map, 'buildings', false);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      emitSourceData(map, 'openmaptiles', true);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    });
+
+    it('comes back when the buildings source fails again after it had recovered', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      emitSourceData(map, 'buildings', true);
+      emitError(map, 'buildings');
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    });
+
+    it('does not touch the map or the layers: the notice is a sibling of the map element', () => {
+      const { map, container } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      const alert = screen.getByRole('alert');
+      expect(container.querySelector('.map')?.contains(alert)).toBe(false);
+      expect(alert).toHaveClass('map-error');
+      expect(mocks.MockMap.instances).toHaveLength(1);
+      expect(map.remove).not.toHaveBeenCalled();
     });
   });
 

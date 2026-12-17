@@ -52,8 +52,9 @@ body,
   height: 100%;
 }
 
-/* Every floating surface: the title chip, the search box and its list, the picker, the legend, the slider panel and the building panel. */
+/* Every floating surface: the title chip, the search box and its list, the picker, the legend, the slider panel, the building panel and the map error notice. */
 .app-title,
+.map-error,
 .map-hint,
 .address-input,
 .address-list,
@@ -81,6 +82,50 @@ body,
   font-weight: 400;
   line-height: 1.2;
   border-radius: var(--radius-pill);
+}
+
+/*
+ * Shown when the buildings tiles fail to load: at the top centre, so it clears the title chip and the top left column
+ * (both end 292 px from the left) and, from 1100 px wide, the building panel on the right (it starts 724 px from the
+ * left). It ends 48 px down (8 + 4 + 4 + the 32 px button), above the 56 px where the building panel and the column
+ * begin, so nothing overlaps it. The text and the button stay on one line to keep that height.
+ */
+.map-error {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 420px;
+  padding: 4px 6px 4px 18px;
+  font-size: 14px;
+  transform: translateX(-50%);
+  border-radius: var(--radius-pill);
+}
+
+.map-error p {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.map-error-reload {
+  flex: none;
+  min-height: 32px;
+  padding: 0 16px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  background: transparent;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+
+.map-error-reload:hover {
+  background: rgba(201, 168, 255, 0.16);
 }
 
 /* An invitation under the title until the first building is picked. It never takes a click. */

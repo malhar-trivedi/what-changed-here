@@ -235,3 +235,64 @@ describe('top left column', () => {
     expect(rule).toMatch(/color:\s*var\(--accent\)/);
   });
 });
+
+describe('buildings map error notice', () => {
+  // Shown by MapView when the buildings tiles fail. CSS cannot be laid out in jsdom, so this pins the numbers the
+  // placement was worked out with: top centre, clear of the top left column, the building panel and the legend.
+  const declarations = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+  };
+  const px = (rule: string, property: string): number => Number(new RegExp(`${property}:\\s*(\\d+)px`).exec(rule)?.[1]);
+  const notice = declarations('.map-error');
+  const button = declarations('.map-error-reload');
+  /** The top of the building panel and of the top left column: the notice must end above it. */
+  const panelTop = Number(/\.building-panel\s*\{[^}]*?\btop:\s*(\d+)px/.exec(css)?.[1]);
+
+  it('floats at the top centre of the map', () => {
+    expect(notice).toMatch(/position:\s*absolute/);
+    expect(notice).toMatch(/left:\s*50%/);
+    expect(notice).toMatch(/transform:\s*translateX\(-50%\)/);
+    expect(notice).toMatch(/z-index:\s*\d+/);
+  });
+
+  it('is a dark floating surface like the other panels, from the shared rule', () => {
+    const group = /(\.app-title,[^{]*)\{/.exec(css)?.[1] ?? '';
+    expect(group).toContain('.map-error');
+    expect(notice).not.toMatch(/background/);
+  });
+
+  it('clears the top left column at 1100 px wide: its left edge is right of the column’s right edge', () => {
+    const column = /@media \(min-width: 640px\) \{\s*\.top-left\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const columnRight = px(column, 'left') + px(column, 'width');
+    expect(columnRight).toBe(292);
+    const maxWidth = px(notice, 'max-width');
+    expect(maxWidth).toBeGreaterThan(0);
+    expect(1100 / 2 - maxWidth / 2).toBeGreaterThan(columnRight);
+  });
+
+  it('ends above the top of the building panel and the top left column, which start at 56 px', () => {
+    expect(panelTop).toBe(56);
+    const height = px(notice, 'top') + 2 * px(notice, 'padding') + px(button, 'min-height');
+    expect(px(notice, 'padding')).toBeGreaterThan(0);
+    expect(height).toBeLessThanOrEqual(panelTop);
+  });
+
+  it('keeps its text and its button on one line, so its height is the one worked out', () => {
+    expect(declarations('.map-error p')).toMatch(/white-space:\s*nowrap/);
+    expect(notice).toMatch(/display:\s*flex/);
+    expect(notice).toMatch(/align-items:\s*center/);
+  });
+
+  it('gives the Reload button the accent color of the other buttons', () => {
+    expect(button).toMatch(/color:\s*var\(--accent\)/);
+    expect(button).toMatch(/border:\s*1\.5px solid var\(--accent\)/);
+    expect(button).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+  });
+
+  it('adds nothing to the phone blocks', () => {
+    const phoneBlocks = [...css.matchAll(/@media \(max-width: 639px\) \{([\s\S]*?)\n\}/g)].map((match) => match[1] ?? '');
+    expect(phoneBlocks.length).toBeGreaterThan(0);
+    for (const block of phoneBlocks) expect(block).not.toMatch(/map-error/);
+  });
+});
