@@ -636,12 +636,15 @@ describe('contractViolations', () => {
       expect(afterRows(() => [row({ 7: 'javascript:alert(1)' })])).toEqual([]);
     });
 
-    it('rejects a phone that is not a plus and digits, E.164', () => {
-      expect(afterRows(() => [row({ 6: '(415) 624-7559' })])).toContainEqual(expect.stringContaining('phone'));
-      expect(afterRows(() => [row({ 6: '4156247559' })])).toContainEqual(expect.stringContaining('phone'));
-      expect(afterRows(() => [row({ 6: '+1415' })])).toContainEqual(expect.stringContaining('phone'));
-      expect(afterRows(() => [row({ 6: '+14156247559' })])).toEqual([]);
-      expect(afterRows(() => [row({ 6: '+442071234567' })])).toEqual([]);
+    it('accepts a phone in any format Overture has: the real city data has (415) 681-1312, 415-771-1400 and +1311', () => {
+      for (const phone of ['+14156247559', '+442071234567', '(415) 624-7559', '415-771-1400', '+1311']) {
+        expect(afterRows(() => [row({ 6: phone })])).toEqual([]);
+      }
+    });
+
+    it('rejects a phone that is not trimmed text: null says there is none', () => {
+      expect(afterRows(() => [row({ 6: ' +14156247559' })])).toContainEqual(expect.stringContaining('phone'));
+      expect(afterRows(() => [row({ 6: '   ' })])).toContainEqual(expect.stringContaining('phone'));
     });
   });
 

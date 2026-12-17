@@ -410,8 +410,6 @@ function checkSearch(
 const PLACE_GROUP_LABELS = PLACE_GROUPS.map(({ label }) => label);
 /** Words of the Overture category with the underscores turned to spaces and each word capitalized: `Indian Restaurant`. */
 const CATEGORY_TEXT = /^[A-Z0-9][a-z0-9]*(?: [A-Z0-9][a-z0-9]*)*$/;
-/** E.164: a plus and 7 to 15 digits. */
-const E164 = /^\+\d{7,15}$/;
 
 const hasSixDecimalsAtMost = (value: number): boolean => Number(value.toFixed(6)) === value;
 /** Text with something in it and no space around it. */
@@ -443,7 +441,8 @@ function checkPlaces(meta: Meta, rows: readonly PlaceRow[] | undefined, problems
       problems.push(`${where}: category ${JSON.stringify(category)} is not the Overture category with each word capitalized`);
     }
     if (address !== null && !isTrimmedText(address)) problems.push(`${where}: address ${JSON.stringify(address)} is empty or has space around it, expected null for none`);
-    if (phone !== null && !E164.test(phone)) problems.push(`${where}: phone ${JSON.stringify(phone)} is not E.164`);
+    // As Overture has it: mostly E.164, but the city has `(415) 681-1312`, `415-771-1400` and `+1311` too.
+    if (phone !== null && !isTrimmedText(phone)) problems.push(`${where}: phone ${JSON.stringify(phone)} is empty or has space around it, expected null for none`);
     if (website !== null && !isTrimmedText(website)) problems.push(`${where}: website ${JSON.stringify(website)} is empty or has space around it, expected null for none`);
 
     // Sorted by group, then name without regard to case, then lon, then lat. The Overture id, which breaks a tie, is not written.
