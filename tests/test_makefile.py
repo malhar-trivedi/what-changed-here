@@ -25,11 +25,16 @@ def make(target, *options, **variables):
     return subprocess.run(args, capture_output=True, text=True)
 
 
-def fake_bundle(directory):
-    """A directory shaped like build/bundle after `make bundle tiles`."""
+def fake_bundle(directory, area=None):
+    """A directory shaped like build/bundle after `make bundle tiles`.
+
+    Every file holds "new <name>"; with `area`, meta.json is instead a JSON object with that area.
+    """
     (directory / "timelines").mkdir(parents=True)
     for name in PUBLISHED + ["bridge.csv", "buildings.geojsonl"]:
         (directory / name).write_text(f"new {name}", encoding="utf-8")
+    if area is not None:
+        (directory / "meta.json").write_text(json.dumps({"area": area}), encoding="utf-8")
     (directory / "timelines" / "mission.json").write_text("{}", encoding="utf-8")
     (directory / "timelines" / "castro-upper-market.json").write_text("{}", encoding="utf-8")
 
@@ -88,6 +93,158 @@ def test_publish_fails_when_there_is_no_bundle_at_all(tmp_path):
     run = make("publish", BUNDLE_DIR=tmp_path / "nothing", PUBLISH_DIR=tmp_path / "public")
     assert run.returncode != 0 and "make bundle tiles" in run.stderr
     assert not (tmp_path / "public").exists()
+
+
+# ---- publish: the area guard ------------------------------------------------------------------
+
+def published_area_dir(directory, meta):
+    """A PUBLISH_DIR that already holds data, with `meta` (a dict, or raw text) as its meta.json."""
+    directory.mkdir(parents=True)
+    (directory / "timelines").mkdir()
+    (directory / "timelines" / "old-hood.json").write_text("{}", encoding="utf-8")
+    (directory / "search.json").write_text("old search", encoding="utf-8")
+    (directory / "meta.json").write_text(
+        meta if isinstance(meta, str) else json.dumps(meta), encoding="utf-8")
+    return directory
+
+
+def test_publish_to_the_same_area_goes_ahead_and_says_which_area_it_publishes(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle, area="san-francisco")
+    published_area_dir(target, {"area": "san-francisco"})
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert json.loads((target / "meta.json").read_text(encoding="utf-8")) == {"area": "san-francisco"}
+    assert "san-francisco" in run.stdout and str(target) in run.stdout
+    assert not (target / "timelines" / "old-hood.json").exists()
+
+
+def test_publish_of_another_area_refuses_names_both_and_leaves_the_target_untouched(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle, area="mission")
+    published_area_dir(target, {"area": "san-francisco"})
+    before = tree(target)
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode != 0
+    assert "san-francisco" in run.stderr and "mission" in run.stderr
+    assert "ALLOW_AREA_CHANGE=1" in run.stderr
+    assert tree(target) == before
+
+
+def test_publish_of_another_area_goes_ahead_with_allow_area_change(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle, area="mission")
+    published_area_dir(target, {"area": "san-francisco"})
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target, ALLOW_AREA_CHANGE=1)
+    assert run.returncode == 0, run.stderr
+    assert json.loads((target / "meta.json").read_text(encoding="utf-8")) == {"area": "mission"}
+    assert "mission" in run.stdout
+    assert not (target / "timelines" / "old-hood.json").exists()
+
+
+@pytest.mark.parametrize("old_meta", [
+    pytest.param({"building_count": 5385, "first_year": 2014}, id="no-area-field-the-old-layout"),
+    pytest.param("not json", id="unreadable"),
+    pytest.param(None, id="no-meta-json"),
+])
+def test_publish_goes_ahead_when_the_target_names_no_area(tmp_path, old_meta):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle, area="san-francisco")
+    if old_meta is None:
+        target.mkdir()
+        (target / "search.json").write_text("old search", encoding="utf-8")
+    else:
+        published_area_dir(target, old_meta)
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert json.loads((target / "meta.json").read_text(encoding="utf-8")) == {"area": "san-francisco"}
+
+
+def test_publish_goes_ahead_when_the_target_does_not_exist_yet(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "not" / "there" / "yet"
+    fake_bundle(bundle, area="san-francisco")
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert json.loads((target / "meta.json").read_text(encoding="utf-8")) == {"area": "san-francisco"}
+
+
+# ---- publish: quoting and parallel make -------------------------------------------------------
+
+def make_in(work, target, **variables):
+    """Runs the Makefile of the repository with `work` as the working directory, so that a recipe that splits a
+    path at a space can only reach into `work`, never into the repository."""
+    work.mkdir(exist_ok=True)
+    args = ["make", "-f", str(REPO / "Makefile"), target] + [f"{k}={v}" for k, v in variables.items()]
+    return subprocess.run(args, capture_output=True, text=True, cwd=work)
+
+
+def space_fixture(tmp_path):
+    """A bundle, a target whose name has a space, and `decoy`: the directory that name starts with."""
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    (decoy / "keep.txt").write_text("not ours to delete", encoding="utf-8")
+    target = tmp_path / "decoy zz-public"
+    (target / "timelines").mkdir(parents=True)
+    (target / "timelines" / "old-hood.json").write_text("old", encoding="utf-8")
+    (target / "buildings.geojson").write_text("old", encoding="utf-8")
+    return decoy, target
+
+
+EXPECTED_AFTER_PUBLISH = {
+    **{name: f"new {name}" for name in PUBLISHED},
+    "timelines/mission.json": "{}", "timelines/castro-upper-market.json": "{}",
+}
+
+
+def test_publish_into_a_directory_with_a_space_in_its_name_deletes_nothing_else(tmp_path):
+    """An unquoted `rm -rf $(PUBLISH_DIR)/timelines` would delete the first word of the name: `decoy`."""
+    bundle = tmp_path / "bundle"
+    fake_bundle(bundle)
+    decoy, target = space_fixture(tmp_path)
+    run = make_in(tmp_path / "work", "publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert tree(target) == EXPECTED_AFTER_PUBLISH
+    assert tree(decoy) == {"keep.txt": "not ours to delete"}
+    assert sorted(path.name for path in (tmp_path / "work").iterdir()) == []
+
+
+def test_publish_from_a_bundle_directory_with_a_space_in_its_name(tmp_path):
+    bundle = tmp_path / "the bundle"
+    fake_bundle(bundle, area="san-francisco")
+    target = tmp_path / "public"
+    run = make_in(tmp_path / "work", "publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert json.loads((target / "meta.json").read_text(encoding="utf-8")) == {"area": "san-francisco"}
+    assert sorted(path.name for path in (target / "timelines").iterdir()) == [
+        "castro-upper-market.json", "mission.json"]
+
+
+def test_the_area_guard_works_in_directories_with_a_space_too(tmp_path):
+    bundle = tmp_path / "the bundle"
+    fake_bundle(bundle, area="mission")
+    target = published_area_dir(tmp_path / "public data", {"area": "san-francisco"})
+    before = tree(target)
+    run = make_in(tmp_path / "work", "publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode != 0 and "ALLOW_AREA_CHANGE=1" in run.stderr
+    assert tree(target) == before
+
+
+def test_the_makefile_declares_notparallel_so_make_j_cannot_race_bundle_tiles_and_publish():
+    """These targets declare no prerequisites, so under -j they would start together."""
+    lines = (REPO / "Makefile").read_text(encoding="utf-8").splitlines()
+    assert ".NOTPARALLEL:" in lines
+
+
+def test_the_makefile_header_names_the_two_things_make_does_not_fetch():
+    """tippecanoe is a system dependency, and registry.csv is downloaded by hand."""
+    header = []
+    for line in (REPO / "Makefile").read_text(encoding="utf-8").splitlines():
+        if not line.startswith("#"):
+            break
+        header.append(line)
+    text = " ".join(header)
+    assert "brew install tippecanoe" in text and "system" in text
+    assert "data/registry.csv" in text and "DataSF" in text and "by hand" in text
 
 
 # ---- tiles ------------------------------------------------------------------------------------

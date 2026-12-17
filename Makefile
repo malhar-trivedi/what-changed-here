@@ -8,13 +8,19 @@
 #   make publish  copy the files the app serves (meta.json, neighborhoods.json, search.json,
 #                 buildings.pmtiles, timelines/) into PUBLISH_DIR (default web/public/data), after
 #                 deleting the old ones there; needs make bundle tiles first. This replaces the
-#                 data the app is running on, so point PUBLISH_DIR elsewhere to try it out.
+#                 data the app is running on, so point PUBLISH_DIR elsewhere to try it out. It
+#                 refuses to put one area over another (the Mission over the city, say), because
+#                 the default AREA is the small one; make publish ALLOW_AREA_CHANGE=1 overrides.
 #   make extract  download the Overture buildings, places and addresses of the area into data/
 #                 (needs the network; skips what data/ already holds for the release)
 #   make test     run the pytest suite (needs pytest in the same Python)
 # AREA is mission (the default, the small dev and test area) or san-francisco (the whole city); its
 # input files are data/<prefix>_{buildings,places,addresses}.parquet (scripts/areas.py), and
 # data/registry.csv for every area:  make bundle AREA=san-francisco
+# What make does not install or fetch: the Python packages (pip install -r requirements.txt, which has
+# duckdb and the overturemaps client for make extract), tippecanoe, a system dependency for make tiles
+# (brew install tippecanoe), and data/registry.csv, which is downloaded by hand from DataSF (the
+# Registered Business Locations dataset, g8m3-pdis); make extract does not get it.
 # PYTHON defaults to the project virtualenv, in this checkout or two levels up when run from a
 # worktree under .worktrees/; override it with `make bundle PYTHON=/path/to/python`.
 PYTHON ?= $(firstword $(wildcard .venv/bin/python ../../.venv/bin/python) python3)
@@ -24,12 +30,19 @@ AREA ?= mission
 BUNDLE_DIR ?= build/bundle
 PUBLISH_DIR ?= web/public/data
 TIPPECANOE ?= tippecanoe
+# Set to 1 to let make publish replace the area in PUBLISH_DIR with another one.
+ALLOW_AREA_CHANGE ?=
 # What the app loads from PUBLISH_DIR besides the timelines/ directory.
 PUBLISHED_FILES = meta.json neighborhoods.json search.json buildings.pmtiles
 # Files of the single-file layout that publish deletes from PUBLISH_DIR.
 OLD_PUBLISHED_FILES = buildings.geojson timelines.json
 # The file prefix of the area, from scripts/areas.py (expanded only where it is used).
 AREA_PREFIX = $(shell $(PYTHON) scripts/areas.py $(AREA))
+# Prints the area a meta.json (its first argument) is for; nothing when it is missing, unreadable or has none.
+META_AREA = $(PYTHON) -c 'import json, sys; print(json.load(open(sys.argv[1])).get("area") or "")' 2>/dev/null
+
+# Nothing here declares prerequisites, so make -j bundle tiles publish would start them all at once.
+.NOTPARALLEL:
 
 .PHONY: bundle tiles publish extract test
 
@@ -47,13 +60,19 @@ tiles:
 
 publish:
 	@for name in $(PUBLISHED_FILES) timelines; do \
-	  test -e $(BUNDLE_DIR)/$$name || { echo "make publish: $(BUNDLE_DIR)/$$name not found; run make bundle tiles first" >&2; exit 1; }; \
+	  test -e "$(BUNDLE_DIR)/$$name" || { echo "make publish: $(BUNDLE_DIR)/$$name not found; run make bundle tiles first" >&2; exit 1; }; \
 	done
-	mkdir -p $(PUBLISH_DIR)
-	rm -rf $(PUBLISH_DIR)/timelines
-	rm -f $(addprefix $(PUBLISH_DIR)/,$(PUBLISHED_FILES) $(OLD_PUBLISHED_FILES))
-	cp $(addprefix $(BUNDLE_DIR)/,$(PUBLISHED_FILES)) $(PUBLISH_DIR)/
-	cp -R $(BUNDLE_DIR)/timelines $(PUBLISH_DIR)/timelines
+	@new=$$($(META_AREA) "$(BUNDLE_DIR)/meta.json"); \
+	old=$$($(META_AREA) "$(PUBLISH_DIR)/meta.json"); \
+	if [ -n "$$old" ] && [ "$$old" != "$$new" ] && [ "$(ALLOW_AREA_CHANGE)" != 1 ]; then \
+	  echo "make publish: $(PUBLISH_DIR) holds the area $$old but $(BUNDLE_DIR) holds $${new:-no area}; publishing would replace the data the app runs on. To do it anyway: make publish ALLOW_AREA_CHANGE=1" >&2; exit 1; \
+	fi; \
+	echo "make publish: publishing the area $${new:-(none named)} to $(PUBLISH_DIR)"
+	mkdir -p "$(PUBLISH_DIR)"
+	rm -rf "$(PUBLISH_DIR)/timelines"
+	@for name in $(PUBLISHED_FILES) $(OLD_PUBLISHED_FILES); do rm -f "$(PUBLISH_DIR)/$$name"; done
+	@for name in $(PUBLISHED_FILES); do cp "$(BUNDLE_DIR)/$$name" "$(PUBLISH_DIR)/$$name"; done
+	cp -R "$(BUNDLE_DIR)/timelines" "$(PUBLISH_DIR)/timelines"
 
 # The overturemaps command is looked up on PATH: put the directory of $(PYTHON) first on it.
 extract:

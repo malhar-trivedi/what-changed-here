@@ -12,6 +12,7 @@ import pytest
 from areas import get_area
 from extract_overture import build_commands, main, needs_download
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 MISSION = get_area("mission")
 CITY = get_area("san-francisco")
 RELEASE = "2026-11-18.0"
@@ -268,3 +269,16 @@ def test_a_missing_overturemaps_command_exits_non_zero_with_a_message(tmp_path, 
 
 def test_the_default_runner_is_subprocess_run():
     assert inspect.signature(main).parameters["runner"].default is subprocess.run
+
+
+def test_requirements_pin_duckdb_and_the_overturemaps_client_exactly():
+    """`pip install -r requirements.txt` must give a clean checkout every package the Makefile runs."""
+    lines = [line.split("#")[0].strip()
+             for line in (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()]
+    pins = {}
+    for line in filter(None, lines):
+        name, equals, version = line.partition("==")
+        assert equals == "==" and version and not any(c in version for c in "<>=~!,;"), (
+            f"{line!r} is not an exact pin")
+        pins[name.strip().lower()] = version
+    assert {"duckdb", "overturemaps"} <= set(pins)
