@@ -94,6 +94,8 @@ describe('formatPhone', () => {
     ['text', 'call us'],
     ['an empty string', ''],
     ['a number already formatted', '(415) 624-7559'],
+    ['a number with an extension', '+1 415 624 7559 ext 12'],
+    ['a number with digits glued on by an extension', '+14156247559;ext=12'],
   ])('returns %s as it is', (_what, raw) => {
     expect(formatPhone(raw)).toBe(raw);
   });
@@ -111,7 +113,28 @@ describe('phoneHref', () => {
 
   it('keeps nothing but a plus and digits, whatever else the text holds', () => {
     expect(phoneHref('415"><script>alert(1)</script>')).toBe('tel:4151');
-    expect(phoneHref('tel:+1415 ext. 9')).toBe('tel:14159');
+    expect(phoneHref('tel:+1415 ext. 9')).toBe('tel:1415');
+  });
+
+  it.each([
+    ['ext', '+1 415 624 7559 ext 12'],
+    ['EXT.', '+1 415 624 7559 EXT. 12'],
+    ['x', '+14156247559 x12'],
+    ['X', '+14156247559X12'],
+    ['a semicolon', '+14156247559;12'],
+    ['a semicolon with ext=', '+14156247559;ext=12'],
+  ])('does not glue extension digits into the number: it cuts the text at %s', (_what, raw) => {
+    expect(phoneHref(raw)).toBe('tel:+14156247559');
+  });
+
+  it('is null when nothing but an extension has digits', () => {
+    expect(phoneHref('ext 12')).toBeNull();
+    expect(phoneHref('x12')).toBeNull();
+  });
+
+  it('keeps at most 15 digits, the longest an international number can be', () => {
+    expect(phoneHref('+1234567890123456789')).toBe('tel:+123456789012345');
+    expect(phoneHref('+123456789012345')).toBe('tel:+123456789012345');
   });
 
   it('is null when there are no digits', () => {

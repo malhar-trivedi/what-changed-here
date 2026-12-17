@@ -29,6 +29,7 @@ import {
   PLACE_DOT_LAYER_ID,
   PLACE_LAYER_IDS,
   PLACE_SELECTED_LAYER_ID,
+  type PlaceHit,
   pickPlaceHit,
   placeClusterCountLayer,
   placeClusterLayer,
@@ -63,8 +64,8 @@ type Props = {
    * dots are switched on. They ignore the year and the storefront filter.
    */
   places?: PlacesProp;
-  /** The selected place, which the map rings. */
-  selectedPlace?: { i: number } | null;
+  /** The selected place, which the map rings and, when it changes to another place, flies to. */
+  selectedPlace?: PlaceSelection | null;
   /** The place under a click, or null when the click landed on anything else. A click on a cluster zooms in and reports nothing. */
   onSelectPlace?: (place: PlaceSelection | null) => void;
 };
@@ -77,8 +78,8 @@ const ignorePlace = () => {};
 /** Whether the primary input can hover. jsdom has no matchMedia, so tests default to true. */
 const canHover = () => typeof window.matchMedia !== 'function' || window.matchMedia('(hover: hover)').matches;
 
-/** Brings a selected building into view, clear of the building panel. */
-function flyTo(map: MapLibreMap, { cx, cy }: Selection) {
+/** Brings a selected building or place into view, clear of the panel or card on the right. */
+function flyTo(map: MapLibreMap, { cx, cy }: { cx: number; cy: number }) {
   map.easeTo(
     selectionCamera({
       center: [cx, cy],
@@ -144,12 +145,17 @@ export function MapView({
       maxBounds: MAX_BOUNDS,
       attributionControl: false,
     });
-    map.addControl(new AttributionControl({ compact: true }), 'top-right');
+    const attribution = new AttributionControl({ compact: true });
+    map.addControl(attribution, 'top-right');
     mapRef.current = map;
     let disposed = false;
 
     map.on('load', () => {
       if (disposed) return;
+      // MapLibre opens a compact credit when the basemap's credit arrives, and folds it at the first drag. Open, its
+      // text is 350 px wide and would run under the place chips, so it is folded now into its (i) button, as it is
+      // after a drag; one click on the button opens it.
+      attribution._updateCompactMinimize();
       const { year: currentYear, storefrontOnly: currentStorefrontOnly, selection: current } = latest.current;
       const currentId = current?.id ?? null;
       const basemapLayers = map.getStyle()?.layers ?? [];
@@ -179,8 +185,9 @@ export function MapView({
         placesOnMap.current = true;
       }
       readyMap.current = map;
-      // A building picked while the style was still loading has had no flight yet.
+      // A building or a place picked while the style was still loading has had no flight yet.
       if (current) flyTo(map, current);
+      else if (currentPlace) flyTo(map, currentPlace);
     });
 
     // A failed buildings source (a missing or unreadable pmtiles file) leaves a basemap with nothing on it, so it is
@@ -193,33 +200,38 @@ export function MapView({
       if (event.sourceId === SOURCE_ID && map.isSourceLoaded(SOURCE_ID)) setTilesFailed(false);
     });
 
-    // A click only reports what is under it; the parent makes it the selection, and the effect below flies there.
+    // The place or cluster under a point, or null. The places layers are asked only when they exist and are shown,
+    // because a query that names a layer the style does not have finds nothing at all, buildings included.
+    const placeHitAt = (point: PointLike): PlaceHit | null => {
+      const { places: current } = latest.current;
+      if (!placesOnMap.current || !current.visible || !current.rows) return null;
+      const found = map.queryRenderedFeatures(point, { layers: [PLACE_DOT_LAYER_ID, PLACE_CLUSTER_LAYER_ID] });
+      return pickPlaceHit(found, current.rows);
+    };
+
+    // A click only reports what is under it; the parent makes it the selection, and the effects below fly there.
     // The places layers are asked first, as they are drawn on top: a dot hides the building under it, and a cluster
-    // is zoomed into. They are asked only when they exist and are shown, because a query that names a layer the
-    // style does not have finds nothing at all, buildings included.
+    // is zoomed into.
     map.on('click', (event) => {
       if (!readyMap.current) return;
-      const { places: current, onSelectPlace: selectPlace } = latest.current;
-      if (placesOnMap.current && current.visible && current.rows) {
-        const found = map.queryRenderedFeatures(event.point, { layers: [PLACE_DOT_LAYER_ID, PLACE_CLUSTER_LAYER_ID] });
-        const hit = pickPlaceHit(found, current.rows);
-        if (hit?.kind === 'place') {
-          selectPlace(hit.place);
-          return;
-        }
-        if (hit?.kind === 'cluster') {
-          // Zoom to where the cluster falls apart. A cluster selects nothing.
-          map
-            .getSource<GeoJSONSource>(PLACES_SOURCE_ID)
-            ?.getClusterExpansionZoom(hit.clusterId)
-            .then(
-              (zoom) => {
-                if (!disposed) map.easeTo({ center: hit.center, zoom });
-              },
-              () => {},
-            );
-          return;
-        }
+      const selectPlace = latest.current.onSelectPlace;
+      const hit = placeHitAt(event.point);
+      if (hit?.kind === 'place') {
+        selectPlace(hit.place);
+        return;
+      }
+      if (hit?.kind === 'cluster') {
+        // Zoom to where the cluster falls apart. A cluster selects nothing.
+        map
+          .getSource<GeoJSONSource>(PLACES_SOURCE_ID)
+          ?.getClusterExpansionZoom(hit.clusterId)
+          .then(
+            (zoom) => {
+              if (!disposed) map.easeTo({ center: hit.center, zoom });
+            },
+            () => {},
+          );
+        return;
       }
       const features = map.queryRenderedFeatures(event.point, { layers: [FILL_LAYER_ID] });
       selectPlace(null);
@@ -234,7 +246,8 @@ export function MapView({
     };
     // The hover line is for devices that can hover. Moves fire constantly, so the map is touched only
     // when the hovered building changes. A camera move under a still pointer fires no mouse event, so
-    // `moveend` re-checks what is under the last known pointer position.
+    // `moveend` re-checks what is under the last known pointer position. A dot lies on a building and a click on it
+    // selects the dot, so no building is outlined while the pointer is over a dot or a cluster.
     let hoveredId: string | null = null;
     let pointer: PointLike | null = null;
     const setHovered = (id: string | null) => {
@@ -242,16 +255,21 @@ export function MapView({
       hoveredId = id;
       map.setFilter(HOVER_LAYER_ID, idFilter(id));
     };
+    // How many of the two places layers have the pointer over them, as their enter and leave events say.
+    let placesUnderPointer = 0;
     if (canHover()) {
       map.on('mousemove', FILL_LAYER_ID, (event) => {
         pointer = event.point;
-        setHovered(pickBuildingId(event.features ?? []));
+        setHovered(overPlace ? null : pickBuildingId(event.features ?? []));
       });
       map.on('moveend', () => {
         if (!pointer || !readyMap.current) return;
         const id = pickBuildingId(map.queryRenderedFeatures(pointer, { layers: [FILL_LAYER_ID] }));
-        setHovered(id);
+        // A cluster click that zooms the dot away from under a still pointer fires no leave event either.
+        overPlace = placeHitAt(pointer) !== null;
+        placesUnderPointer = overPlace ? Math.max(placesUnderPointer, 1) : 0;
         overBuilding = id !== null;
+        setHovered(overPlace ? null : id);
         syncCursor();
       });
     }
@@ -266,16 +284,24 @@ export function MapView({
       setHovered(null);
     });
     // Listeners on a layer that is not there yet are fine: they act once it exists.
-    let placesUnderPointer = 0;
     for (const layerId of [PLACE_DOT_LAYER_ID, PLACE_CLUSTER_LAYER_ID]) {
+      // Over a dot with no building under it, this is the only move the map reports.
+      if (canHover()) {
+        map.on('mousemove', layerId, (event) => {
+          pointer = event.point;
+        });
+      }
       map.on('mouseenter', layerId, () => {
         placesUnderPointer += 1;
         overPlace = true;
         syncCursor();
+        setHovered(null);
       });
       map.on('mouseleave', layerId, () => {
         placesUnderPointer = Math.max(0, placesUnderPointer - 1);
         overPlace = placesUnderPointer > 0;
+        // Over no building either, nothing is left under the pointer to look at after a camera move.
+        if (!overPlace && !overBuilding) pointer = null;
         syncCursor();
       });
     }
@@ -338,6 +364,14 @@ export function MapView({
     const current = latest.current.selection;
     if (map && current) flyTo(map, current);
   }, [selectedId]);
+
+  // The same for a place: whenever another place becomes the selection the camera follows, clear of the card. The same
+  // place set again, or the selection cleared, leaves the camera where it is.
+  useEffect(() => {
+    const map = readyMap.current;
+    const current = latest.current.selectedPlace;
+    if (map && current) flyTo(map, current);
+  }, [selectedPlaceIndex]);
 
   // Each new request fits the area in view. Nothing is fitted for a request already handled, or for none.
   const focusNonce = focusBounds?.nonce;

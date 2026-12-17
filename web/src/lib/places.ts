@@ -50,11 +50,22 @@ export function formatPhone(raw: string): string {
   return match ? `(${match[1]}) ${match[2]}-${match[3]}` : raw;
 }
 
-/** `tel:` with the leading `+` and the digits of the number, and nothing else; null when it has no digit. */
+/** The most digits an international number has (E.164). */
+const MAX_PHONE_DIGITS = 15;
+
+/** Where an extension starts: `ext`, `x` or `;`, in any case. */
+const EXTENSION = /ext|x|;/i;
+
+/**
+ * `tel:` with the leading `+` and the digits of the number, and nothing else; null when it has no digit. The text is cut
+ * where an extension starts (`ext`, `x` or `;`), so its digits are not glued onto the number, and at most 15 digits are
+ * kept.
+ */
 export function phoneHref(raw: string): string | null {
-  const digits = raw.replace(/\D/g, '');
+  const number = raw.split(EXTENSION)[0] ?? '';
+  const digits = number.replace(/\D/g, '').slice(0, MAX_PHONE_DIGITS);
   if (digits === '') return null;
-  return `tel:${raw.trim().startsWith('+') ? '+' : ''}${digits}`;
+  return `tel:${number.trim().startsWith('+') ? '+' : ''}${digits}`;
 }
 
 /** A scheme such as `https:` or `javascript:`; `x.com:8080/a` is an address with a port, not a scheme. */

@@ -69,6 +69,8 @@ const mocks = vi.hoisted(() => {
     }
   }
   class MockAttributionControl {
+    /** What MapLibre's own control does at the first drag: it folds its text into the (i) button. */
+    _updateCompactMinimize = vi.fn();
     constructor(public options: unknown) {}
   }
   return { MockMap, MockAttributionControl, order, registerPmtilesProtocol: vi.fn(() => void order.push('register')) };
@@ -148,6 +150,36 @@ describe('MapView', () => {
     expect(map.options).toMatchObject({ bounds: meta.bbox, fitBoundsOptions: { padding: 40 } });
     expect(map.options).not.toHaveProperty('center');
     expect(map.options).not.toHaveProperty('zoom');
+  });
+
+  describe('the attribution control', () => {
+    const controlOf = (map: ReturnType<typeof lastMap>) =>
+      map.addControl.mock.calls[0]?.[0] as InstanceType<typeof mocks.MockAttributionControl>;
+
+    it('is a compact control at the top right', () => {
+      const { map } = renderMap();
+      expect(controlOf(map)).toBeInstanceOf(mocks.MockAttributionControl);
+      expect(controlOf(map).options).toEqual({ compact: true });
+      expect(map.addControl.mock.calls[0]?.[1]).toBe('top-right');
+    });
+
+    // MapLibre opens a compact credit when the basemap's credit arrives, and folds it at the first drag. Open, its text
+    // is 350 px wide and would run under the place chips, so it is folded once the style has loaded: the credit stays
+    // one click away on its (i) button.
+    it('is folded into its button once the style has loaded, as it is after a drag, and not before', () => {
+      const { map } = renderMap();
+      expect(controlOf(map)._updateCompactMinimize).not.toHaveBeenCalled();
+      map.emit('load');
+      expect(controlOf(map)._updateCompactMinimize).toHaveBeenCalledTimes(1);
+    });
+
+    it('is folded only at the first load: a credit the user opened later stays open', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      map.emit('moveend');
+      map.emit('sourcedata', null, { sourceId: 'places' });
+      expect(controlOf(map)._updateCompactMinimize).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('keeps the map inside San Francisco', () => {
@@ -1019,6 +1051,8 @@ describe('MapView', () => {
       [-122.41, 37.77, 1, 'Shop', null, null, null, null],
       [-122.4, 37.75, 0, 'Bar', null, null, null, null],
     ];
+    /** A place as the parent reports it after a click: the row index and the row's own coordinates. */
+    const placeAt = (i: number) => ({ i, cx: rows[i]![0], cy: rows[i]![1] });
     const placeLayerIds = ['places-clusters', 'places-cluster-count', 'places-dots', 'places-selected'];
     const buildingLayerIds = ['coverage-outline', 'buildings-fill', 'buildings-hover', 'buildings-outline-casing', 'buildings-outline'];
     const placesProp = (overrides: Partial<NonNullable<Props['places']>> = {}) => ({ rows, group: null, visible: true, ...overrides });
@@ -1239,7 +1273,7 @@ describe('MapView', () => {
       });
 
       it('starts with the ring on the selected place when there is one', () => {
-        const { map } = renderMap({ meta: placesMeta, places: placesProp(), selectedPlace: { i: 2 } });
+        const { map } = renderMap({ meta: placesMeta, places: placesProp(), selectedPlace: placeAt(2) });
         map.emit('load');
         expect(layerCall(map, 'places-selected')).toMatchObject({ filter: selectedPlaceFilter(2) });
       });
@@ -1247,16 +1281,16 @@ describe('MapView', () => {
       it('moves the ring to the place that is selected, and off it when it is cleared', () => {
         const { map, update } = renderMap({ meta: placesMeta, places: placesProp() });
         map.emit('load');
-        update({ selectedPlace: { i: 1 } });
+        update({ selectedPlace: placeAt(1) });
         expect(map.setFilter).toHaveBeenLastCalledWith('places-selected', selectedPlaceFilter(1));
-        update({ selectedPlace: { i: 2 } });
+        update({ selectedPlace: placeAt(2) });
         expect(map.setFilter).toHaveBeenLastCalledWith('places-selected', selectedPlaceFilter(2));
         update({ selectedPlace: null });
         expect(map.setFilter).toHaveBeenLastCalledWith('places-selected', selectedPlaceFilter(null));
       });
 
       it('keeps the ring on the same row when the group changes: the index is that of the whole list', () => {
-        const { map, update } = renderMap({ meta: placesMeta, places: placesProp(), selectedPlace: { i: 2 } });
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp(), selectedPlace: placeAt(2) });
         map.emit('load');
         map.setFilter.mockClear();
         update({ places: placesProp({ group: 0 }) });
@@ -1266,15 +1300,286 @@ describe('MapView', () => {
       it('sets nothing on a map that has no places', () => {
         const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }) });
         map.emit('load');
-        update({ selectedPlace: { i: 1 } });
+        update({ selectedPlace: placeAt(1) });
         expect(map.setFilter).not.toHaveBeenCalled();
       });
 
       it('rings a selected place whose layers are added later', () => {
-        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }), selectedPlace: { i: 1 } });
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }), selectedPlace: placeAt(1) });
         map.emit('load');
         update({ places: placesProp() });
         expect(layerCall(map, 'places-selected')).toMatchObject({ filter: selectedPlaceFilter(1) });
+      });
+    });
+
+    describe('the camera for a selected place', () => {
+      it('eases to the place, zooming in to 16.5 and leaving room for the right-hand card, as for a building', () => {
+        vi.stubGlobal('innerWidth', 1280);
+        vi.stubGlobal('innerHeight', 800);
+        const { map, update } = loaded();
+        update({ selectedPlace: placeAt(1) });
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+        expect(map.easeTo).toHaveBeenCalledWith({
+          center: [-122.41, 37.77],
+          zoom: 16.5,
+          duration: 500,
+          padding: { top: 0, left: 0, bottom: 0, right: 360 },
+        });
+      });
+
+      it('keeps a closer zoom instead of zooming out', () => {
+        const { map, update } = loaded();
+        map.zoom = 18.25;
+        update({ selectedPlace: placeAt(1) });
+        expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ zoom: 18.25 }));
+      });
+
+      it('flies for a click once the parent has made the clicked place the selection', () => {
+        const { map, onSelectPlace, update } = loaded();
+        map.placeResult = [dot(2)];
+        click(map);
+        expect(map.easeTo).not.toHaveBeenCalled();
+        update({ selectedPlace: onSelectPlace.mock.calls[0]?.[0] });
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+        expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: [-122.4, 37.75] }));
+      });
+
+      it('flies again when the selection moves to another place', () => {
+        const { map, update } = loaded();
+        update({ selectedPlace: placeAt(1) });
+        update({ selectedPlace: placeAt(2) });
+        expect(map.easeTo).toHaveBeenCalledTimes(2);
+        expect(map.easeTo).toHaveBeenLastCalledWith(expect.objectContaining({ center: [-122.4, 37.75] }));
+      });
+
+      it('does not fly again when the same place is set once more, or when only the group or the callback changes', () => {
+        const { map, update } = loaded();
+        update({ selectedPlace: placeAt(1) });
+        update({ selectedPlace: { ...placeAt(1), cx: -122.5 } });
+        update({ places: placesProp({ group: 1 }) });
+        update({ onSelectPlace: vi.fn() });
+        update({ selectedPlace: placeAt(1) });
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not move when the selection is cleared', () => {
+        const { map, update } = loaded({ selectedPlace: placeAt(1) });
+        map.easeTo.mockClear();
+        update({ selectedPlace: null });
+        expect(map.easeTo).not.toHaveBeenCalled();
+      });
+
+      it('flies again to a place picked after the selection was cleared, even the same one', () => {
+        const { map, update } = loaded();
+        update({ selectedPlace: placeAt(1) });
+        update({ selectedPlace: null });
+        update({ selectedPlace: placeAt(1) });
+        expect(map.easeTo).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not fly to a building that is deselected because a place was picked', () => {
+        const { map, update } = loaded({ selection: selection('b1') });
+        map.easeTo.mockClear();
+        update({ selection: null, selectedPlace: placeAt(1) });
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+        expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: [-122.41, 37.77] }));
+      });
+
+      it('does not move before the style has loaded, and moves to a place that is waiting when it has', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp(), onSelectPlace: vi.fn() });
+        update({ selectedPlace: placeAt(1) });
+        expect(map.easeTo).not.toHaveBeenCalled();
+        map.emit('load');
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+        expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: [-122.41, 37.77] }));
+      });
+
+      it('does not move at load when there is no place selected', () => {
+        const { map } = loaded();
+        expect(map.easeTo).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('the building hover under a place', () => {
+      const hoverCalls = (map: ReturnType<typeof lastMap>) => map.setFilter.mock.calls.filter(([layer]) => layer === 'buildings-hover');
+      const hoverBuilding = (map: ReturnType<typeof lastMap>, id: string, point = { x: 5, y: 6 }) =>
+        map.emit('mousemove', 'buildings-fill', { point, features: [{ properties: { id } }] });
+
+      it.each([['places-dots'], ['places-clusters']])('does not outline the building under the pointer while it is over %s', (layer) => {
+        const { map } = loaded();
+        map.emit('mouseenter', layer);
+        hoverBuilding(map, 'b1');
+        expect(hoverCalls(map).map(([, filter]) => filter)).not.toContainEqual(idFilter('b1'));
+      });
+
+      it.each([['places-dots'], ['places-clusters']])('clears the outline of a building when the pointer moves onto %s', (layer) => {
+        const { map } = loaded();
+        hoverBuilding(map, 'b1');
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter('b1'));
+        map.emit('mouseenter', layer);
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter(null));
+      });
+
+      it('outlines the building again at the next move after the pointer leaves the dot', () => {
+        const { map } = loaded();
+        map.emit('mouseenter', 'places-dots');
+        hoverBuilding(map, 'b1');
+        map.emit('mouseleave', 'places-dots');
+        hoverBuilding(map, 'b1');
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter('b1'));
+      });
+
+      it('keeps the outline off while the pointer is still over the other of a dot and a cluster', () => {
+        const { map } = loaded();
+        map.emit('mouseenter', 'places-dots');
+        map.emit('mouseenter', 'places-clusters');
+        map.emit('mouseleave', 'places-dots');
+        hoverBuilding(map, 'b1');
+        expect(hoverCalls(map).map(([, filter]) => filter)).not.toContainEqual(idFilter('b1'));
+      });
+
+      it('does not hide the pointer cursor, which belongs to the dot', () => {
+        const { map } = loaded();
+        map.emit('mouseenter', 'places-dots');
+        hoverBuilding(map, 'b1');
+        expect(map.canvas.style.cursor).toBe('pointer');
+      });
+
+      it('leaves the hover line alone before the style has loaded', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp(), onSelectPlace: vi.fn() });
+        map.emit('mouseenter', 'places-dots');
+        expect(map.setFilter).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('after the camera moves under a still pointer, over a place', () => {
+      const overDot = (map: ReturnType<typeof lastMap>, point = { x: 5, y: 6 }) => {
+        map.emit('mousemove', 'places-dots', { point });
+        map.emit('mouseenter', 'places-dots', { point });
+      };
+
+      it('asks for the places layers at the pointer, as a click does', () => {
+        const { map } = loaded();
+        overDot(map);
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).toHaveBeenCalledWith({ x: 5, y: 6 }, { layers: ['places-dots', 'places-clusters'] });
+      });
+
+      it('takes the pointer cursor away when a cluster click has zoomed the dot away from under the pointer', () => {
+        const { map } = loaded();
+        map.emit('mousemove', 'places-clusters', { point: { x: 5, y: 6 } });
+        map.emit('mouseenter', 'places-clusters');
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.placeResult = [];
+        map.emit('moveend');
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('keeps the pointer cursor, and leaves a later leave to take it away, while a place is still under the pointer', () => {
+        const { map } = loaded();
+        overDot(map);
+        map.placeResult = [dot(1)];
+        map.emit('moveend');
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.emit('mouseleave', 'places-dots');
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('shows the pointer cursor when a place has moved under the pointer', () => {
+        const { map } = loaded();
+        map.emit('mousemove', 'places-dots', { point: { x: 5, y: 6 } });
+        expect(map.canvas.style.cursor).toBe('');
+        map.placeResult = [dot(1)];
+        map.emit('moveend');
+        expect(map.canvas.style.cursor).toBe('pointer');
+      });
+
+      it('does not count the layer events of a place that has gone: a later enter and leave is a plain pair', () => {
+        const { map } = loaded();
+        overDot(map);
+        map.placeResult = [];
+        map.emit('moveend');
+        map.emit('mouseenter', 'places-dots');
+        map.emit('mouseleave', 'places-dots');
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('keeps the pointer cursor of the building that is under the pointer when the place is gone', () => {
+        const { map } = loaded();
+        map.emit('mousemove', 'buildings-fill', { point: { x: 5, y: 6 }, features: [{ properties: { id: 'b1' } }] });
+        map.emit('mouseenter', 'buildings-fill');
+        map.emit('mouseenter', 'places-dots');
+        map.queryResult = [{ properties: { id: 'b1' } }];
+        map.placeResult = [];
+        map.emit('moveend');
+        expect(map.canvas.style.cursor).toBe('pointer');
+      });
+
+      it('outlines no building while a place is under the pointer, and the building once it is gone', () => {
+        const { map } = loaded();
+        map.emit('mousemove', 'buildings-fill', { point: { x: 5, y: 6 }, features: [{ properties: { id: 'b1' } }] });
+        map.emit('mouseenter', 'places-dots');
+        map.queryResult = [{ properties: { id: 'b2' } }];
+        map.placeResult = [dot(1)];
+        map.emit('moveend');
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter(null));
+        map.placeResult = [];
+        map.emit('moveend');
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter('b2'));
+      });
+
+      it('ignores a feature that is not a place of the rows, as a click does', () => {
+        const { map } = loaded();
+        overDot(map);
+        map.placeResult = [{ properties: { i: 99, g: 0 }, geometry: { type: 'Point', coordinates: [0, 0] } }];
+        map.emit('moveend');
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('asks for no place while the places are switched off, or have not arrived: the layers are not there to be asked', () => {
+        const { map } = loaded({ places: placesProp({ visible: false }) });
+        overDot(map);
+        map.placeResult = [dot(1)];
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures.mock.calls.map(([, options]) => (options as { layers: string[] }).layers)).toEqual([['buildings-fill']]);
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('forgets the pointer when it leaves the dot and is over no building', () => {
+        const { map } = loaded();
+        overDot(map);
+        map.emit('mouseleave', 'places-dots');
+        map.queryRenderedFeatures.mockClear();
+        map.placeResult = [dot(1)];
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('keeps the pointer when it leaves the dot but is still over a building', () => {
+        const { map } = loaded();
+        map.emit('mousemove', 'buildings-fill', { point: { x: 5, y: 6 }, features: [{ properties: { id: 'b1' } }] });
+        map.emit('mouseenter', 'buildings-fill');
+        overDot(map);
+        map.emit('mouseleave', 'places-dots');
+        map.queryResult = [{ properties: { id: 'b1' } }];
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).toHaveBeenCalledWith({ x: 5, y: 6 }, { layers: ['buildings-fill'] });
+      });
+
+      it('does nothing before the style has loaded', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp(), onSelectPlace: vi.fn() });
+        overDot(map);
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
+      });
+
+      it('ignores camera moves on a device that cannot hover', () => {
+        vi.stubGlobal('matchMedia', () => ({ matches: false }));
+        const { map } = loaded();
+        overDot(map);
+        map.emit('moveend');
+        expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
       });
     });
 
@@ -1324,7 +1629,7 @@ describe('MapView', () => {
       });
 
       it('closes the place when the click lands on a building: it reports the building and no place', () => {
-        const { map, onSelect, onSelectPlace } = loaded({ selectedPlace: { i: 1 } });
+        const { map, onSelect, onSelectPlace } = loaded({ selectedPlace: placeAt(1) });
         map.queryResult = [tileFeature('b1')];
         click(map);
         expect(onSelect).toHaveBeenCalledWith({ id: 'b1', nb: 'mission', cx: -122.4095, cy: 37.7605 });
@@ -1332,7 +1637,7 @@ describe('MapView', () => {
       });
 
       it('reports no building and no place when the click lands on empty ground', () => {
-        const { map, onSelect, onSelectPlace } = loaded({ selectedPlace: { i: 1 } });
+        const { map, onSelect, onSelectPlace } = loaded({ selectedPlace: placeAt(1) });
         click(map);
         expect(onSelect).toHaveBeenCalledWith(null);
         expect(onSelectPlace).toHaveBeenCalledWith(null);
