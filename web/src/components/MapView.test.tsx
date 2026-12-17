@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => {
     handlers: { type: string; layer: string | null; handler: Handler }[] = [];
     canvas = { style: { cursor: '' } };
     queryResult: unknown[] = [];
+    /** The layers of the basemap style, as `map.getStyle().layers` answers once the style has loaded. */
+    styleLayers: Record<string, unknown>[] = [];
+    getStyle = vi.fn(() => ({ layers: this.styleLayers }));
     constructor(public options: Record<string, unknown>) {
       MockMap.instances.push(this);
       order.push('map');
@@ -28,6 +31,7 @@ const mocks = vi.hoisted(() => {
     removeSource = vi.fn();
     addLayer = vi.fn();
     setPaintProperty = vi.fn();
+    setLayoutProperty = vi.fn();
     setFilter = vi.fn();
     easeTo = vi.fn();
     fitBounds = vi.fn();
@@ -111,10 +115,10 @@ afterEach(() => {
 });
 
 describe('MapView', () => {
-  it('creates a map with the OpenFreeMap positron style', () => {
+  it('creates a map with the OpenFreeMap Liberty style', () => {
     const { map } = renderMap();
     expect(mocks.MockMap.instances).toHaveLength(1);
-    expect(map.options).toMatchObject({ style: 'https://tiles.openfreemap.org/styles/positron' });
+    expect(map.options).toMatchObject({ style: 'https://tiles.openfreemap.org/styles/liberty' });
     expect(map.options.container).toBeInstanceOf(HTMLElement);
   });
 
@@ -175,6 +179,85 @@ describe('MapView', () => {
       'buildings-outline-casing',
       'buildings-outline',
     ]);
+  });
+
+  describe('under the basemap labels', () => {
+    /** A Liberty-like basemap: a flat building, a 3D building, a park, then the first label. */
+    const basemapLayers = [
+      { id: 'background', type: 'background' },
+      { id: 'park', type: 'fill', source: 'openmaptiles', 'source-layer': 'park' },
+      { id: 'building', type: 'fill', source: 'openmaptiles', 'source-layer': 'building' },
+      { id: 'building-3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building' },
+      { id: 'park-name', type: 'symbol', source: 'openmaptiles', 'source-layer': 'poi' },
+      { id: 'street-name', type: 'symbol', source: 'openmaptiles', 'source-layer': 'transportation_name' },
+    ];
+    const ourLayerIds = [
+      'coverage-outline',
+      'buildings-fill',
+      'buildings-hover',
+      'buildings-outline-casing',
+      'buildings-outline',
+    ];
+
+    it('adds the coverage layer and every building layer before the first symbol layer, in the same order', () => {
+      const { map } = renderMap();
+      map.styleLayers = basemapLayers;
+      map.emit('load');
+      expect(map.addLayer.mock.calls.map(([layer, beforeId]) => [(layer as { id: string }).id, beforeId])).toEqual(
+        ourLayerIds.map((id) => [id, 'park-name']),
+      );
+    });
+
+    it('reads the basemap layers from the style once it has loaded, not before', () => {
+      const { map } = renderMap();
+      expect(map.getStyle).not.toHaveBeenCalled();
+      map.emit('load');
+      expect(map.getStyle).toHaveBeenCalled();
+    });
+
+    it('hides every basemap layer that draws buildings, and no other layer', () => {
+      const { map } = renderMap();
+      map.styleLayers = basemapLayers;
+      map.emit('load');
+      expect(map.setLayoutProperty.mock.calls).toEqual([
+        ['building', 'visibility', 'none'],
+        ['building-3d', 'visibility', 'none'],
+      ]);
+    });
+
+    it('does not hide the registry buildings, even when their tile layer is also named building', () => {
+      const { map } = renderMap({ meta: { ...meta, tiles: { ...meta.tiles, layer: 'building' } } });
+      map.styleLayers = basemapLayers;
+      map.emit('load');
+      const hidden = map.setLayoutProperty.mock.calls.map(([id]) => id);
+      for (const id of ourLayerIds) expect(hidden).not.toContain(id);
+    });
+
+    it('adds the layers with no position when the basemap has no symbol layer', () => {
+      const { map } = renderMap();
+      map.styleLayers = basemapLayers.filter((layer) => layer.type !== 'symbol');
+      map.emit('load');
+      expect(map.addLayer).toHaveBeenCalledTimes(5);
+      for (const call of map.addLayer.mock.calls) expect(call[1]).toBeUndefined();
+    });
+
+    it('adds the layers with no position when the style has no layers at all', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      expect(map.addLayer).toHaveBeenCalledTimes(5);
+      for (const call of map.addLayer.mock.calls) expect(call[1]).toBeUndefined();
+      expect(map.setLayoutProperty).not.toHaveBeenCalled();
+    });
+
+    it('still updates the paint and the filters by layer id after the layers sit below the labels', () => {
+      const { map, update } = renderMap({ year: 2020 });
+      map.styleLayers = basemapLayers;
+      map.emit('load');
+      update({ year: 2018, selection: selection('b1') });
+      expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-color', fillColorExpression(2018));
+      expect(map.setFilter).toHaveBeenCalledWith('buildings-outline', selectedOutlineFilter('b1'));
+      expect(map.setFilter).toHaveBeenCalledWith('buildings-outline-casing', selectedOutlineFilter('b1'));
+    });
   });
 
   it('reads every building layer from the tile layer that meta.json names, and the coverage from no tile layer', () => {

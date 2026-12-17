@@ -19,6 +19,7 @@ import {
   STYLE_URL,
   fillColorExpression,
   fillOpacityExpression,
+  firstSymbolLayerId,
   idFilter,
   selectedOutlineFilter,
 } from '../lib/mapStyle';
@@ -97,15 +98,25 @@ export function MapView({ meta, year, storefrontOnly, selection, onSelect, focus
       if (disposed) return;
       const { year: currentYear, storefrontOnly: currentStorefrontOnly, selection: current } = latest.current;
       const currentId = current?.id ?? null;
+      const basemapLayers = map.getStyle()?.layers ?? [];
+      // The registry-colored footprints are the only buildings: the basemap's own are hidden.
+      for (const layer of basemapLayers) {
+        if ('source-layer' in layer && layer['source-layer'] === 'building') {
+          map.setLayoutProperty(layer.id, 'visibility', 'none');
+        }
+      }
+      // Every layer of ours goes in before the first label of the basemap, so park, stadium and street names are
+      // drawn over the buildings. A style with no label layer takes them on top.
+      const beforeId = firstSymbolLayerId(basemapLayers);
       // The coverage outline goes in first, so every building layer is drawn over it.
       map.addSource(COVERAGE_SOURCE_ID, { type: 'geojson', data: boundsRectangle(meta.bbox) });
-      map.addLayer(coverageLayer());
+      map.addLayer(coverageLayer(), beforeId);
       map.addSource(SOURCE_ID, buildingSourceSpec(meta));
-      map.addLayer(fillLayer(sourceLayer, currentYear, currentStorefrontOnly));
+      map.addLayer(fillLayer(sourceLayer, currentYear, currentStorefrontOnly), beforeId);
       // Under the selection casing, so a selected building keeps its outline on top.
-      map.addLayer(hoverLayer(sourceLayer, null));
-      map.addLayer(outlineCasingLayer(sourceLayer, currentId));
-      map.addLayer(outlineLayer(sourceLayer, currentId));
+      map.addLayer(hoverLayer(sourceLayer, null), beforeId);
+      map.addLayer(outlineCasingLayer(sourceLayer, currentId), beforeId);
+      map.addLayer(outlineLayer(sourceLayer, currentId), beforeId);
       readyMap.current = map;
       // A building picked while the style was still loading has had no flight yet.
       if (current) flyTo(map, current);
