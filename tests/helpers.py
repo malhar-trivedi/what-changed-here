@@ -1,7 +1,8 @@
 """Builders for small synthetic Mission datasets, and a runner for the whole pipeline.
 
-A synthetic dataset has the same three input files as the real snapshot (registry.csv,
-mission_buildings.parquet, mission_places.parquet), with only the columns the pipeline reads.
+A synthetic dataset has the same three input files as the real snapshot (registry.csv and the
+<prefix>_buildings.parquet and <prefix>_places.parquet of an area, the Mission by default), with
+only the columns the pipeline reads.
 """
 import csv
 import json
@@ -12,7 +13,9 @@ import duckdb
 
 import bundle
 import join
+from areas import get_area
 
+MISSION = get_area("mission")
 AS_OF = date(2026, 12, 14)
 OVERTURE_RELEASE = "2026-11-18.0"
 
@@ -106,8 +109,8 @@ def write_addresses(path, points):
     con.close()
 
 
-def write_dataset(data_dir, registry, buildings, places=()):
-    """Write registry.csv and the two parquet files. `buildings` maps id -> WKT polygon."""
+def write_dataset(data_dir, registry, buildings, places=(), area=MISSION):
+    """Write registry.csv and the two parquet files of `area`. `buildings` maps id -> WKT."""
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -123,7 +126,7 @@ def write_dataset(data_dir, registry, buildings, places=()):
         con.execute("INSERT INTO b VALUES (?, ?)", [building_id, wkt])
     con.execute(
         "COPY (SELECT id, ST_GeomFromText(wkt) AS geometry FROM b ORDER BY id) "
-        "TO ? (FORMAT parquet)", [str(data_dir / "mission_buildings.parquet")],
+        "TO ? (FORMAT parquet)", [str(area.data_file(data_dir, "buildings"))],
     )
 
     con.execute(
@@ -146,43 +149,62 @@ def write_dataset(data_dir, registry, buildings, places=()):
                     {'primary': name} AS names, status AS operating_status,
                     category AS basic_category, [{'freeform': address}] AS addresses
              FROM p ORDER BY id
-           ) TO ? (FORMAT parquet)""", [str(data_dir / "mission_places.parquet")],
+           ) TO ? (FORMAT parquet)""", [str(area.data_file(data_dir, "places"))],
     )
     con.close()
 
 
-def run_join(workdir, registry, buildings, places=(), as_of=AS_OF):
+def run_join(workdir, registry, buildings, places=(), as_of=AS_OF, area=MISSION):
     """Write a synthetic dataset under `workdir` and run the join step. Returns the DuckDB path."""
     workdir = Path(workdir)
-    write_dataset(workdir / "data", registry, buildings, places)
-    join.run(workdir / "data", workdir / "work.duckdb", as_of)
+    write_dataset(workdir / "data", registry, buildings, places, area)
+    join.run(workdir / "data", workdir / "work.duckdb", as_of, area)
     return workdir / "work.duckdb"
 
 
-def run_pipeline(workdir, registry, buildings, places=(), as_of=AS_OF):
+def run_pipeline(workdir, registry, buildings, places=(), as_of=AS_OF, area=MISSION):
     """Run join then bundle on a synthetic dataset. Returns the bundle directory."""
     workdir = Path(workdir)
-    db_path = run_join(workdir, registry, buildings, places, as_of)
+    db_path = run_join(workdir, registry, buildings, places, as_of, area)
     out_dir = workdir / "bundle"
-    bundle.build(db_path, out_dir, as_of, OVERTURE_RELEASE)
+    bundle.build(db_path, out_dir, as_of, OVERTURE_RELEASE, area=area)
     return out_dir
 
 
 def read_bundle(out_dir):
-    """Parse the four bundle files into one dict."""
+    """Parse the bundle files of the whole-city layout into one dict.
+
+    `features` are the lines of buildings.geojsonl, `timeline_files` maps each slug to its
+    timelines/<slug>.json mapping and `timelines` merges those mappings into one {building id:
+    tenants} (a building id in two files is an error).
+    """
     out_dir = Path(out_dir)
     with open(out_dir / "bridge.csv", newline="", encoding="utf-8") as handle:
         bridge = list(csv.DictReader(handle))
+
+    def load(name):
+        return json.loads((out_dir / name).read_text(encoding="utf-8"))
+
+    timeline_files = {path.stem: json.loads(path.read_text(encoding="utf-8"))
+                      for path in sorted((out_dir / "timelines").glob("*.json"))}
+    timelines = {}
+    for slug, mapping in timeline_files.items():
+        assert not set(timelines) & set(mapping), f"{slug}.json repeats a building id"
+        timelines.update(mapping)
+    lines = (out_dir / "buildings.geojsonl").read_text(encoding="utf-8").splitlines()
     return {
-        "meta": json.loads((out_dir / "meta.json").read_text(encoding="utf-8")),
-        "geojson": json.loads((out_dir / "buildings.geojson").read_text(encoding="utf-8")),
-        "timelines": json.loads((out_dir / "timelines.json").read_text(encoding="utf-8")),
+        "meta": load("meta.json"),
+        "neighborhoods": load("neighborhoods.json"),
+        "search": load("search.json"),
+        "features": [json.loads(line) for line in lines],
+        "timeline_files": timeline_files,
+        "timelines": timelines,
         "bridge": bridge,
     }
 
 
 def props_by_id(parsed):
-    return {f["properties"]["id"]: f["properties"] for f in parsed["geojson"]["features"]}
+    return {f["properties"]["id"]: f["properties"] for f in parsed["features"]}
 
 
 def codes(props, first=2014, last=2026):

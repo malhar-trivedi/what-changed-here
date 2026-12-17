@@ -3,8 +3,8 @@ import { yearCodeProperty } from './storefront';
 import { yearProperty } from './years';
 
 export const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
-export const INITIAL_CENTER: [number, number] = [-122.4148, 37.7599];
-export const INITIAL_ZOOM = 14.5;
+/** The map opens fitted to the area the data covers, with this much room (in pixels) around it. */
+export const FIT_PADDING_PX = 40;
 
 /** The map is sandboxed to San Francisco: west, south, east, north. */
 export const MAX_BOUNDS: [[number, number], [number, number]] = [
@@ -21,7 +21,7 @@ export const OUTLINE_CASING_LAYER_ID = 'buildings-outline-casing';
 export const OUTLINE_LAYER_ID = 'buildings-outline';
 /** A thin line around the building under the mouse, drawn under the selection outline. */
 export const HOVER_LAYER_ID = 'buildings-hover';
-/** The dashed rectangle that bounds every building, drawn under the building layers. */
+/** The dashed rectangle that bounds every building (`meta.bbox`), drawn under the building layers. */
 export const COVERAGE_SOURCE_ID = 'coverage';
 export const COVERAGE_LAYER_ID = 'coverage-outline';
 

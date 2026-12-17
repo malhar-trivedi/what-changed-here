@@ -4,9 +4,13 @@ from datetime import date
 import duckdb
 import pytest
 
+import join
+from areas import Area, get_area
 from helpers import (
-    cell, center, place_row, registry_row, run_join, square_wkt, AS_OF,
+    cell, center, place_row, registry_row, run_join, square_wkt, write_dataset, AS_OF, MISSION,
 )
+
+SAN_FRANCISCO = get_area("san-francisco")
 
 A = cell(0, 0)
 AT_A = center(0, 0)
@@ -98,6 +102,85 @@ def test_registry_rows_outside_the_mission_box_or_without_location_or_hood_are_d
     ]
     db = join_one(tmp_path, registry, buildings)
     assert set(tenants_by_id(db)) == {"in"}
+
+
+# ---- area -----------------------------------------------------------------------------------
+
+WEST_OF_THE_MISSION = (-122.4290, 37.7600)  # outside the Mission box, inside the city box
+
+
+def area_dataset():
+    """A building with a row in the Mission box, and one with a row just west of it."""
+    buildings = {
+        "b_in": square_wkt(*A),
+        "b_west": square_wkt(WEST_OF_THE_MISSION[0] - 0.0001, WEST_OF_THE_MISSION[1] - 0.0001),
+    }
+    registry = [registry_row("in", AT_A), registry_row("west", WEST_OF_THE_MISSION)]
+    return registry, buildings
+
+
+def table_names(db_path):
+    con = duckdb.connect(str(db_path), read_only=True)
+    names = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+    con.close()
+    return names
+
+
+def test_the_scope_table_holds_the_registry_rows_inside_the_area_box(tmp_path):
+    registry, buildings = area_dataset()
+    registry.append(registry_row("no_hood", AT_A, hood=None))
+    db = run_join(tmp_path, registry, buildings, area=MISSION)
+    assert [row["uniqueid"] for row in table(db, "scope")] == ["in"]
+    names = table_names(db)
+    assert {"registry", "scope", "buildings", "places", "reg_building", "reg_place",
+            "tenants"} <= names
+    assert "mission" not in names
+
+
+def test_a_wider_area_keeps_a_registry_row_the_mission_box_drops(tmp_path):
+    registry, buildings = area_dataset()
+    mission = run_join(tmp_path / "mission", registry, buildings, area=MISSION)
+    city = run_join(tmp_path / "city", registry, buildings, area=SAN_FRANCISCO)
+    assert set(tenants_by_id(mission)) == {"in"}
+    assert set(tenants_by_id(city)) == {"in", "west"}
+    assert [row["uniqueid"] for row in table(city, "scope")] == ["in", "west"]
+
+
+def test_the_box_comes_from_the_area_and_not_from_the_mission(tmp_path):
+    registry, buildings = area_dataset()
+    around_west = Area("test-box", "box", (-122.4300, 37.7590, -122.4280, 37.7610))
+    db = run_join(tmp_path, registry, buildings, area=around_west)
+    assert set(tenants_by_id(db)) == {"west"}
+
+
+def test_the_input_files_are_named_after_the_prefix_of_the_area(tmp_path):
+    registry, buildings = area_dataset()
+    write_dataset(tmp_path / "data", registry, buildings, area=MISSION)   # mission_*.parquet only
+    join.run(tmp_path / "data", tmp_path / "ok.duckdb", AS_OF, MISSION)
+    with pytest.raises(duckdb.IOException, match="sf_buildings"):
+        join.run(tmp_path / "data", tmp_path / "missing.duckdb", AS_OF, SAN_FRANCISCO)
+
+
+def test_command_line_area_option_picks_the_files_and_the_box(tmp_path):
+    registry, buildings = area_dataset()
+    write_dataset(tmp_path / "city", registry, buildings, area=SAN_FRANCISCO)
+    write_dataset(tmp_path / "mission", registry, buildings)
+    common = ["--as-of", "2026-12-14"]
+    assert join.main(["--data-dir", str(tmp_path / "city"), "--db", str(tmp_path / "city.duckdb"),
+                      *common, "--area", "san-francisco"]) == 0
+    assert join.main(["--data-dir", str(tmp_path / "mission"),
+                      "--db", str(tmp_path / "mission.duckdb"), *common]) == 0     # the default
+    assert set(tenants_by_id(tmp_path / "city.duckdb")) == {"in", "west"}
+    assert set(tenants_by_id(tmp_path / "mission.duckdb")) == {"in"}
+
+
+def test_command_line_rejects_an_unknown_area(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        join.main(["--data-dir", str(tmp_path), "--db", str(tmp_path / "w.duckdb"),
+                   "--as-of", "2026-12-14", "--area", "nope"])
+    assert exit_info.value.code != 0
+    err = capsys.readouterr().err
+    assert "mission" in err and "san-francisco" in err
 
 
 # ---- place match ----------------------------------------------------------------------------

@@ -6,7 +6,7 @@ import { StorefrontToggle } from './StorefrontToggle';
 
 type Props = {
   year: number;
-  /** `meta.area` of the bundle, for example `mission`. */
+  /** `meta.area` of the bundle: `san-francisco` or an area such as `mission`. */
   area: string;
   /** The selected building; picking another one folds an open phone legend away. */
   selectedId: string | null;

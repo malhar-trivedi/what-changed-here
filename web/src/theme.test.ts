@@ -134,3 +134,175 @@ describe('hidden-registrations note', () => {
     expect(button).toMatch(/text-decoration:\s*underline;/);
   });
 });
+
+describe('top left column', () => {
+  // The address search, the neighborhood picker and the hint share one column under the title chip. CSS cannot be
+  // laid out in jsdom, so this pins the numbers the layout was worked out with; how it looks is checked in a browser.
+  const blocksOf = (query: string): string =>
+    [...css.matchAll(new RegExp(`@media \\(${query}\\) \\{([\\s\\S]*?)\\n\\}`, 'g'))].map((match) => match[1] ?? '').join('\n');
+  const desktop = blocksOf('min-width: 640px');
+  const phone = blocksOf('max-width: 639px');
+  /** The declarations of the first rule in `source` whose selector is exactly `selector`. */
+  const declarations = (source: string, selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/, /g, ',\\s*');
+    return new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]*)\\}`).exec(source)?.[1] ?? '';
+  };
+
+  it('is 280 px wide and sits under the title chip, as a column, on wide screens', () => {
+    const column = declarations(desktop, '.top-left');
+    expect(column).toMatch(/position:\s*absolute/);
+    expect(column).toMatch(/top:\s*56px/);
+    expect(column).toMatch(/left:\s*12px/);
+    expect(column).toMatch(/width:\s*280px/);
+    expect(column).toMatch(/display:\s*flex/);
+    expect(column).toMatch(/flex-direction:\s*column/);
+  });
+
+  it('stacks above the legend, so the open list covers it rather than hiding behind it', () => {
+    expect(declarations(desktop, '.top-left')).toMatch(/z-index:\s*3/);
+    expect(declarations(css, '.legend')).toMatch(/z-index:\s*1/);
+  });
+
+  it('leaves the empty parts of the column to the map, and takes the pointer only where there is a control', () => {
+    expect(declarations(desktop, '.top-left')).toMatch(/pointer-events:\s*none/);
+    expect(declarations(desktop, '.address-search, .neighborhood-picker')).toMatch(/pointer-events:\s*auto/);
+  });
+
+  it('puts the hint in the flow of the column, below the picker', () => {
+    expect(declarations(desktop, '.top-left .map-hint')).toMatch(/position:\s*static/);
+  });
+
+  it('adds nothing to the phone blocks', () => {
+    expect(phone.length).toBeGreaterThan(0);
+    expect(phone).not.toMatch(/top-left|address-|neighborhood-/);
+  });
+
+  it('gives the search box and the picker 44 px high pills in the theme colors', () => {
+    for (const selector of ['.address-input', '.neighborhood-select']) {
+      const rule = declarations(css, selector);
+      expect(rule, selector).toMatch(/min-height:\s*44px/);
+      expect(rule, selector).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+      expect(rule, selector).toMatch(/width:\s*100%/);
+    }
+    // The box takes its text color from the shared surface rule (tested below); the select sets its own.
+    expect(declarations(css, '.neighborhood-select')).toMatch(/color:\s*var\(--ink\)/);
+  });
+
+  it('draws the select itself, so it is a pill and not the system control', () => {
+    const rule = declarations(css, '.neighborhood-select');
+    expect(rule).toMatch(/appearance:\s*none/);
+    expect(rule).toMatch(/color-scheme:\s*dark/);
+  });
+
+  it('is a dark floating surface, like the panels: the box, the list and the picker', () => {
+    const group = /(\.app-title,[^{]*)\{/.exec(css)?.[1] ?? '';
+    for (const selector of ['.address-input', '.address-list', '.address-status', '.neighborhood-picker']) expect(group).toContain(selector);
+  });
+
+  it('opens the list below the box, over what is under it', () => {
+    expect(declarations(css, '.address-search')).toMatch(/position:\s*relative/);
+    const list = declarations(css, '.address-list');
+    expect(list).toMatch(/max-height:/);
+    expect(list).toMatch(/overflow-y:\s*auto/);
+    // The list and the status message under the box open the same way: below it, over what is under it, and opaque
+    // because they open over the picker.
+    const opens = declarations(css, '.address-list, .address-status');
+    expect(opens).toMatch(/position:\s*absolute/);
+    expect(opens).toMatch(/top:\s*calc\(100% \+ \d+px\)/);
+    expect(opens).toMatch(/z-index:\s*1/);
+    expect(opens).toMatch(/background:\s*var\(--panel-solid\)/);
+  });
+
+  it('hides the status message while it has nothing to say, so the empty region takes no room', () => {
+    expect(declarations(css, '.address-status:empty')).toMatch(/display:\s*none/);
+  });
+
+  it('keeps the message paragraphs of the status flush: they are paragraphs, not list rows', () => {
+    expect(declarations(css, '.address-status .address-notice')).toMatch(/margin:\s*0/);
+  });
+
+  it('keeps the open list above the hint, which is a flex item with a z-index of its own', () => {
+    // A flex item's z-index counts even when it is not positioned, so the hint (z-index 1) would paint over the list.
+    const box = declarations(css, '.address-search');
+    const boxLevel = Number(/z-index:\s*(\d+)/.exec(box)?.[1]);
+    const hintLevel = Number(/z-index:\s*(\d+)/.exec(declarations(css, '.map-hint'))?.[1]);
+    expect(boxLevel).toBeGreaterThan(hintLevel);
+  });
+
+  it('marks the active option with more than a shade, in the accent color', () => {
+    expect(declarations(css, ".address-option[aria-selected='true']")).toMatch(/var\(--accent\)/);
+  });
+
+  it('mutes the summary line, which sits on the picker’s dark surface', () => {
+    const rule = declarations(css, '.neighborhood-summary');
+    expect(rule).toMatch(/color:\s*var\(--muted\)/);
+    expect(rule).toMatch(/font-size:\s*12px/);
+  });
+
+  it('gives the Retry button a 44 px hit area in the accent color', () => {
+    const rule = declarations(css, '.address-retry-button');
+    expect(rule).toMatch(/min-height:\s*44px/);
+    expect(rule).toMatch(/color:\s*var\(--accent\)/);
+  });
+});
+
+describe('buildings map error notice', () => {
+  // Shown by MapView when the buildings tiles fail. CSS cannot be laid out in jsdom, so this pins the numbers the
+  // placement was worked out with: top centre, clear of the top left column, the building panel and the legend.
+  const declarations = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+  };
+  const px = (rule: string, property: string): number => Number(new RegExp(`${property}:\\s*(\\d+)px`).exec(rule)?.[1]);
+  const notice = declarations('.map-error');
+  const button = declarations('.map-error-reload');
+  /** The top of the building panel and of the top left column: the notice must end above it. */
+  const panelTop = Number(/\.building-panel\s*\{[^}]*?\btop:\s*(\d+)px/.exec(css)?.[1]);
+
+  it('floats at the top centre of the map', () => {
+    expect(notice).toMatch(/position:\s*absolute/);
+    expect(notice).toMatch(/left:\s*50%/);
+    expect(notice).toMatch(/transform:\s*translateX\(-50%\)/);
+    expect(notice).toMatch(/z-index:\s*\d+/);
+  });
+
+  it('is a dark floating surface like the other panels, from the shared rule', () => {
+    const group = /(\.app-title,[^{]*)\{/.exec(css)?.[1] ?? '';
+    expect(group).toContain('.map-error');
+    expect(notice).not.toMatch(/background/);
+  });
+
+  it('clears the top left column at 1100 px wide: its left edge is right of the column’s right edge', () => {
+    const column = /@media \(min-width: 640px\) \{\s*\.top-left\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const columnRight = px(column, 'left') + px(column, 'width');
+    expect(columnRight).toBe(292);
+    const maxWidth = px(notice, 'max-width');
+    expect(maxWidth).toBeGreaterThan(0);
+    expect(1100 / 2 - maxWidth / 2).toBeGreaterThan(columnRight);
+  });
+
+  it('ends above the top of the building panel and the top left column, which start at 56 px', () => {
+    expect(panelTop).toBe(56);
+    const height = px(notice, 'top') + 2 * px(notice, 'padding') + px(button, 'min-height');
+    expect(px(notice, 'padding')).toBeGreaterThan(0);
+    expect(height).toBeLessThanOrEqual(panelTop);
+  });
+
+  it('keeps its text and its button on one line, so its height is the one worked out', () => {
+    expect(declarations('.map-error p')).toMatch(/white-space:\s*nowrap/);
+    expect(notice).toMatch(/display:\s*flex/);
+    expect(notice).toMatch(/align-items:\s*center/);
+  });
+
+  it('gives the Reload button the accent color of the other buttons', () => {
+    expect(button).toMatch(/color:\s*var\(--accent\)/);
+    expect(button).toMatch(/border:\s*1\.5px solid var\(--accent\)/);
+    expect(button).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+  });
+
+  it('adds nothing to the phone blocks', () => {
+    const phoneBlocks = [...css.matchAll(/@media \(max-width: 639px\) \{([\s\S]*?)\n\}/g)].map((match) => match[1] ?? '');
+    expect(phoneBlocks.length).toBeGreaterThan(0);
+    for (const block of phoneBlocks) expect(block).not.toMatch(/map-error/);
+  });
+});

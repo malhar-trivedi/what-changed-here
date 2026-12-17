@@ -1,9 +1,22 @@
 {
-  "area": "mission",
+  "area": "san-francisco",
   "registry_as_of": "2026-12-14",
   "overture_release": "2026-11-18.0",
   "first_year": 2014,
   "last_year": 2026,
-  "building_count": 5385,
-  "tenant_count": 24829
+  "building_count": 62052,
+  "tenant_count": 286200,
+  "bbox": [
+    -122.514232,
+    37.706941,
+    -122.364143,
+    37.831747
+  ],
+  "tiles": {
+    "file": "buildings.pmtiles",
+    "layer": "buildings",
+    "minzoom": 11,
+    "maxzoom": 16
+  },
+  "neighborhood_count": 41
 }

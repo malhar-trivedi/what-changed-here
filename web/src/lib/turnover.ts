@@ -1,5 +1,4 @@
-import type { Timelines } from '../data/types';
-import { isStorefront } from './storefront';
+import type { Neighborhood } from '../data/types';
 
 /** Height of each half of the strip: arrival bars grow up from the baseline, departure bars down. */
 export const TURNOVER_HALF_HEIGHT_PX = 22;
@@ -7,27 +6,31 @@ export const TURNOVER_HALF_HEIGHT_PX = 22;
 export type TurnoverRow = { year: number; arrivals: number; departures: number };
 
 /**
- * Tenants registered and closed per year, one zero-filled row for every year from `firstYear` to `lastYear`.
- * Same rules as the building year codes in docs/bundle-contract.md: an arrival has `start === year`, a
- * departure has `end === year`, and administratively closed rows (dates unclear) count for neither. With
- * `storefrontOnly`, rows that are not storefronts count for neither either.
+ * Tenants registered and closed per year, summed from the neighborhood summaries in neighborhoods.json (the
+ * counts follow the rules of docs/bundle-contract.md, the same as the building year codes). `scope` is a
+ * neighborhood slug, or null for all of them. With `storefrontOnly` it sums the storefront counts. One zero-filled
+ * row for every year from the first to the last year the summed neighborhoods have; none when there are none.
  */
-export function turnoverByYear(
-  timelines: Timelines,
-  firstYear: number,
-  lastYear: number,
-  storefrontOnly = false,
+export function turnoverFromNeighborhoods(
+  neighborhoods: readonly Neighborhood[],
+  scope: string | null,
+  storefrontOnly: boolean,
 ): TurnoverRow[] {
-  const rows: TurnoverRow[] = [];
-  for (let year = firstYear; year <= lastYear; year += 1) rows.push({ year, arrivals: 0, departures: 0 });
-  for (const tenants of Object.values(timelines)) {
-    for (const tenant of tenants) {
-      const { start, end, status } = tenant;
-      if (status === 'closed_unknown' || (storefrontOnly && !isStorefront(tenant))) continue;
-      const arrival = start === null ? undefined : rows[start - firstYear];
-      if (arrival) arrival.arrivals += 1;
-      const departure = end === null ? undefined : rows[end - firstYear];
-      if (departure) departure.departures += 1;
+  const summed = scope === null ? neighborhoods : neighborhoods.filter(({ slug }) => slug === scope);
+  const years = summed.flatMap((neighborhood) => neighborhood.years.map(({ year }) => year));
+  if (years.length === 0) return [];
+  const firstYear = Math.min(...years);
+  const rows: TurnoverRow[] = Array.from({ length: Math.max(...years) - firstYear + 1 }, (_, index) => ({
+    year: firstYear + index,
+    arrivals: 0,
+    departures: 0,
+  }));
+  for (const { years: neighborhoodYears } of summed) {
+    for (const row of neighborhoodYears) {
+      const total = rows[row.year - firstYear];
+      if (!total) continue;
+      total.arrivals += storefrontOnly ? row.storefront_arrivals : row.arrivals;
+      total.departures += storefrontOnly ? row.storefront_departures : row.departures;
     }
   }
   return rows;

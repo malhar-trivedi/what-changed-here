@@ -1,5 +1,6 @@
-import { render } from '@testing-library/react';
-import type { BuildingCollection } from '../data/types';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { ComponentProps } from 'react';
+import type { Meta, Selection } from '../data/types';
 import { boundsRectangle } from '../lib/geometry';
 import { fillColorExpression, fillOpacityExpression, idFilter, selectedOutlineFilter } from '../lib/mapStyle';
 import { MapView } from './MapView';
@@ -7,6 +8,8 @@ import { MapView } from './MapView';
 type Handler = (event?: unknown) => void;
 
 const mocks = vi.hoisted(() => {
+  /** What happened, in order: the protocol registered and a map made. */
+  const order: string[] = [];
   class MockMap {
     static instances: MockMap[] = [];
     handlers: { type: string; layer: string | null; handler: Handler }[] = [];
@@ -14,6 +17,7 @@ const mocks = vi.hoisted(() => {
     queryResult: unknown[] = [];
     constructor(public options: Record<string, unknown>) {
       MockMap.instances.push(this);
+      order.push('map');
     }
     on = vi.fn((type: string, a: string | Handler, b?: Handler) => {
       if (typeof a === 'string' && b) this.handlers.push({ type, layer: a, handler: b });
@@ -26,9 +30,13 @@ const mocks = vi.hoisted(() => {
     setPaintProperty = vi.fn();
     setFilter = vi.fn();
     easeTo = vi.fn();
+    fitBounds = vi.fn();
     zoom = 14.5;
     getZoom = () => this.zoom;
     getCanvas = () => this.canvas;
+    /** Whether the buildings source has no request outstanding, as `map.isSourceLoaded` answers. */
+    sourceLoaded = false;
+    isSourceLoaded = vi.fn((_id: string) => this.sourceLoaded);
     queryRenderedFeatures = vi.fn((_point?: unknown, _options?: unknown) => this.queryResult);
     remove = vi.fn();
     emit(type: string, layer: string | null = null, event: unknown = {}) {
@@ -38,36 +46,64 @@ const mocks = vi.hoisted(() => {
   class MockAttributionControl {
     constructor(public options: unknown) {}
   }
-  return { MockMap, MockAttributionControl };
+  return { MockMap, MockAttributionControl, order, registerPmtilesProtocol: vi.fn(() => void order.push('register')) };
 });
 
-vi.mock('maplibre-gl', () => ({ Map: mocks.MockMap, AttributionControl: mocks.MockAttributionControl }));
+vi.mock('maplibre-gl', () => ({
+  Map: mocks.MockMap,
+  AttributionControl: mocks.MockAttributionControl,
+  addProtocol: vi.fn(),
+}));
 
-const buildings: BuildingCollection = {
-  type: 'FeatureCollection',
-  features: [
-    {
-      type: 'Feature',
-      properties: { id: 'b1', n: 1, y2020: 1 },
-      geometry: { type: 'Polygon', coordinates: [[[-122.41, 37.76], [-122.409, 37.76], [-122.409, 37.761], [-122.41, 37.76]]] },
-    },
-  ],
+// The source spec stays real; only the one-time protocol registration is watched.
+vi.mock('../lib/buildingSource', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/buildingSource')>()),
+  registerPmtilesProtocol: mocks.registerPmtilesProtocol,
+}));
+
+const meta: Meta = {
+  area: 'san-francisco',
+  registry_as_of: '2026-12-14',
+  overture_release: '2026-11-18.0',
+  first_year: 2014,
+  last_year: 2026,
+  building_count: 2,
+  tenant_count: 4,
+  bbox: [-122.514, 37.708, -122.357, 37.833],
+  tiles: { file: 'buildings.pmtiles', layer: 'buildings', minzoom: 11, maxzoom: 16 },
+  neighborhood_count: 2,
 };
+
+/** A selection; the center is the middle of a building near the Mission. */
+const selection = (id: string, cx = -122.4095, cy = 37.7605): Selection => ({ id, nb: 'mission', cx, cy });
+
+/** What the map reports for a rendered piece of a building. */
+const tileFeature = (id: string, cx = -122.4095, cy = 37.7605, nb = 'mission') => ({
+  properties: { id, nb, cx, cy },
+});
 
 const lastMap = () => mocks.MockMap.instances[mocks.MockMap.instances.length - 1] as InstanceType<typeof mocks.MockMap>;
 const layerCall = (map: InstanceType<typeof mocks.MockMap>, id: string) =>
   map.addLayer.mock.calls.map(([layer]) => layer as Record<string, unknown>).find((layer) => layer.id === id);
 
-function renderMap(props: Partial<React.ComponentProps<typeof MapView>> = {}) {
+type Props = ComponentProps<typeof MapView>;
+
+function renderMap(props: Partial<Props> = {}) {
   const onSelect = vi.fn();
-  const view = render(
-    <MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId={null} onSelect={onSelect} {...props} />,
-  );
-  return { ...view, onSelect, map: lastMap() };
+  const base: Props = { meta, year: 2020, storefrontOnly: false, selection: null, onSelect, ...props };
+  const view = render(<MapView {...base} />);
+  /** Renders again with some props changed and the others kept. */
+  const update = (next: Partial<Props>) => {
+    Object.assign(base, next);
+    view.rerender(<MapView {...base} />);
+  };
+  return { ...view, onSelect, update, map: lastMap() };
 }
 
 beforeEach(() => {
   mocks.MockMap.instances.length = 0;
+  mocks.order.length = 0;
+  mocks.registerPmtilesProtocol.mockClear();
 });
 
 afterEach(() => {
@@ -75,15 +111,18 @@ afterEach(() => {
 });
 
 describe('MapView', () => {
-  it('creates a map on the Mission with the OpenFreeMap positron style', () => {
+  it('creates a map with the OpenFreeMap positron style', () => {
     const { map } = renderMap();
     expect(mocks.MockMap.instances).toHaveLength(1);
-    expect(map.options).toMatchObject({
-      style: 'https://tiles.openfreemap.org/styles/positron',
-      center: [-122.4148, 37.7599],
-      zoom: 14.5,
-    });
+    expect(map.options).toMatchObject({ style: 'https://tiles.openfreemap.org/styles/positron' });
     expect(map.options.container).toBeInstanceOf(HTMLElement);
+  });
+
+  it('opens on the whole area of the data: it fits meta.bbox, with 40 px of padding, instead of a fixed center', () => {
+    const { map } = renderMap();
+    expect(map.options).toMatchObject({ bounds: meta.bbox, fitBoundsOptions: { padding: 40 } });
+    expect(map.options).not.toHaveProperty('center');
+    expect(map.options).not.toHaveProperty('zoom');
   });
 
   it('keeps the map inside San Francisco', () => {
@@ -94,39 +133,36 @@ describe('MapView', () => {
     });
   });
 
+  it('registers the pmtiles protocol before it makes the map', () => {
+    renderMap();
+    expect(mocks.order).toEqual(['register', 'map']);
+  });
+
   it('adds nothing until the style has loaded', () => {
     const { map } = renderMap();
     expect(map.addSource).not.toHaveBeenCalled();
     expect(map.addLayer).not.toHaveBeenCalled();
   });
 
-  it('adds the buildings as a GeoJSON source that promotes the id property', () => {
+  it('adds the buildings as a vector source over the pmtiles file', () => {
     const { map } = renderMap();
     map.emit('load');
     expect(map.addSource).toHaveBeenCalledWith('buildings', {
-      type: 'geojson',
-      data: buildings,
-      promoteId: 'id',
+      type: 'vector',
+      url: `pmtiles://${window.location.origin}/data/buildings.pmtiles`,
+      minzoom: 11,
+      maxzoom: 16,
     });
   });
 
-  it('adds the coverage rectangle that bounds all buildings as its own source', () => {
+  it('adds the coverage rectangle from meta.bbox as its own source, not from any building geometry', () => {
     const { map } = renderMap();
     map.emit('load');
     expect(map.addSource).toHaveBeenCalledTimes(2);
     expect(map.addSource).toHaveBeenCalledWith('coverage', {
       type: 'geojson',
-      data: boundsRectangle([-122.41, 37.76, -122.409, 37.761]),
+      data: boundsRectangle(meta.bbox),
     });
-  });
-
-  it('draws no coverage outline when there are no buildings', () => {
-    const empty: BuildingCollection = { type: 'FeatureCollection', features: [] };
-    const { map } = renderMap({ buildings: empty });
-    map.emit('load');
-    expect(map.addSource).toHaveBeenCalledTimes(1);
-    expect(layerCall(map, 'coverage-outline')).toBeUndefined();
-    expect(layerCall(map, 'buildings-fill')).toBeDefined();
   });
 
   it('adds the layers bottom to top: coverage outline, fill, hover line, casing, lavender outline', () => {
@@ -139,6 +175,15 @@ describe('MapView', () => {
       'buildings-outline-casing',
       'buildings-outline',
     ]);
+  });
+
+  it('reads every building layer from the tile layer that meta.json names, and the coverage from no tile layer', () => {
+    const { map } = renderMap({ meta: { ...meta, tiles: { ...meta.tiles, layer: 'footprints' } } });
+    map.emit('load');
+    for (const id of ['buildings-fill', 'buildings-hover', 'buildings-outline-casing', 'buildings-outline']) {
+      expect(layerCall(map, id), id).toMatchObject({ source: 'buildings', 'source-layer': 'footprints' });
+    }
+    expect(layerCall(map, 'coverage-outline')).not.toHaveProperty('source-layer');
   });
 
   it('adds the coverage outline as a thin dashed slate line', () => {
@@ -159,6 +204,7 @@ describe('MapView', () => {
       id: 'buildings-fill',
       type: 'fill',
       source: 'buildings',
+      'source-layer': 'buildings',
       paint: {
         'fill-color': fillColorExpression(2021),
         'fill-opacity': fillOpacityExpression(2021),
@@ -167,33 +213,35 @@ describe('MapView', () => {
   });
 
   it('adds a lavender 2.5 px outline layer driven by the selected id', () => {
-    const { map } = renderMap({ selectedId: 'b1' });
+    const { map } = renderMap({ selection: selection('b1') });
     map.emit('load');
     expect(layerCall(map, 'buildings-outline')).toEqual({
       id: 'buildings-outline',
       type: 'line',
       source: 'buildings',
+      'source-layer': 'buildings',
       filter: selectedOutlineFilter('b1'),
       paint: { 'line-color': '#C9A8FF', 'line-width': 2.5 },
     });
   });
 
   it('adds a dark 5 px casing under the outline, driven by the same selected id', () => {
-    const { map } = renderMap({ selectedId: 'b1' });
+    const { map } = renderMap({ selection: selection('b1') });
     map.emit('load');
     expect(layerCall(map, 'buildings-outline-casing')).toEqual({
       id: 'buildings-outline-casing',
       type: 'line',
       source: 'buildings',
+      'source-layer': 'buildings',
       filter: selectedOutlineFilter('b1'),
       paint: { 'line-color': '#1F2A2E', 'line-width': 5 },
     });
   });
 
   it('only swaps the paint expressions when the year changes', () => {
-    const { map, rerender, onSelect } = renderMap({ year: 2020 });
+    const { map, update } = renderMap({ year: 2020 });
     map.emit('load');
-    rerender(<MapView buildings={buildings} year={2018} storefrontOnly={false} selectedId={null} onSelect={onSelect} />);
+    update({ year: 2018 });
     expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-color', fillColorExpression(2018));
     expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-opacity', fillOpacityExpression(2018));
     expect(mocks.MockMap.instances).toHaveLength(1);
@@ -211,15 +259,6 @@ describe('MapView', () => {
       map.setPaintProperty.mock.calls
         .filter(([, name]) => name === property)
         .map(([, , expression]) => (expression as unknown[])[1]);
-    const rerenderWith = (
-      rerender: (ui: React.ReactElement) => void,
-      onSelect: () => void,
-      storefrontOnly: boolean,
-      year = 2020,
-    ) =>
-      rerender(
-        <MapView buildings={buildings} year={year} storefrontOnly={storefrontOnly} selectedId={null} onSelect={onSelect} />,
-      );
 
     it('adds the fill layer reading the storefront codes when it starts on', () => {
       const { map } = renderMap({ year: 2021, storefrontOnly: true });
@@ -236,9 +275,9 @@ describe('MapView', () => {
     });
 
     it('swaps both paint expressions when the filter changes, without touching the source', () => {
-      const { map, rerender, onSelect } = renderMap({ year: 2020, storefrontOnly: false });
+      const { map, update } = renderMap({ year: 2020, storefrontOnly: false });
       map.emit('load');
-      rerenderWith(rerender, onSelect, true);
+      update({ storefrontOnly: true });
       expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-color', fillColorExpression(2020, true));
       expect(map.setPaintProperty).toHaveBeenCalledWith(
         'buildings-fill',
@@ -247,7 +286,7 @@ describe('MapView', () => {
       );
       expect(inputsPainted(map, 'fill-color')).toEqual([storefrontCode(2020)]);
       expect(inputsPainted(map, 'fill-opacity')).toEqual([storefrontCode(2020)]);
-      rerenderWith(rerender, onSelect, false);
+      update({ storefrontOnly: false });
       expect(inputsPainted(map, 'fill-color')).toEqual([storefrontCode(2020), allCode(2020)]);
       expect(inputsPainted(map, 'fill-opacity')).toEqual([storefrontCode(2020), allCode(2020)]);
       expect(map.setPaintProperty).toHaveBeenCalledTimes(4);
@@ -259,16 +298,16 @@ describe('MapView', () => {
     });
 
     it('keeps the filter when the year changes afterwards', () => {
-      const { map, rerender, onSelect } = renderMap({ year: 2020, storefrontOnly: true });
+      const { map, update } = renderMap({ year: 2020, storefrontOnly: true });
       map.emit('load');
-      rerenderWith(rerender, onSelect, true, 2018);
+      update({ year: 2018 });
       expect(map.setPaintProperty).toHaveBeenCalledWith('buildings-fill', 'fill-color', fillColorExpression(2018, true));
       expect(inputsPainted(map, 'fill-color')).toEqual([storefrontCode(2018)]);
     });
 
     it('does not touch layers for a filter change before the style has loaded, then loads with it', () => {
-      const { map, rerender, onSelect } = renderMap({ storefrontOnly: false });
-      rerenderWith(rerender, onSelect, true);
+      const { map, update } = renderMap({ storefrontOnly: false });
+      update({ storefrontOnly: true });
       expect(map.setPaintProperty).not.toHaveBeenCalled();
       map.emit('load');
       expect(layerCall(map, 'buildings-fill')).toMatchObject({
@@ -280,8 +319,8 @@ describe('MapView', () => {
   });
 
   it('does not touch layers for a year change before the style has loaded', () => {
-    const { map, rerender, onSelect } = renderMap({ year: 2020 });
-    rerender(<MapView buildings={buildings} year={2018} storefrontOnly={false} selectedId={null} onSelect={onSelect} />);
+    const { map, update } = renderMap({ year: 2020 });
+    update({ year: 2018 });
     expect(map.setPaintProperty).not.toHaveBeenCalled();
     map.emit('load');
     expect(layerCall(map, 'buildings-fill')).toMatchObject({
@@ -290,40 +329,79 @@ describe('MapView', () => {
   });
 
   it('moves the outline and its casing when the selection changes', () => {
-    const { map, rerender, onSelect } = renderMap();
+    const { map, update } = renderMap();
     map.emit('load');
-    rerender(<MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId="b1" onSelect={onSelect} />);
+    update({ selection: selection('b1') });
     expect(map.setFilter).toHaveBeenCalledWith('buildings-outline', selectedOutlineFilter('b1'));
     expect(map.setFilter).toHaveBeenCalledWith('buildings-outline-casing', selectedOutlineFilter('b1'));
-    rerender(<MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId={null} onSelect={onSelect} />);
+    update({ selection: null });
     expect(map.setFilter).toHaveBeenCalledWith('buildings-outline', selectedOutlineFilter(null));
     expect(map.setFilter).toHaveBeenCalledWith('buildings-outline-casing', selectedOutlineFilter(null));
   });
 
-  it('selects the building under a click', () => {
-    const { map, onSelect } = renderMap();
-    map.emit('load');
-    map.queryResult = [{ properties: { id: 'b1' } }];
-    map.emit('click', null, { point: { x: 10, y: 20 } });
-    expect(map.queryRenderedFeatures).toHaveBeenCalledWith({ x: 10, y: 20 }, { layers: ['buildings-fill'] });
-    expect(onSelect).toHaveBeenCalledWith('b1');
-  });
+  describe('click', () => {
+    it('reports the id, neighborhood and center of the building under the click', () => {
+      const { map, onSelect } = renderMap();
+      map.emit('load');
+      map.queryResult = [tileFeature('b1', -122.4095, 37.7605, 'mission')];
+      map.emit('click', null, { point: { x: 10, y: 20 } });
+      expect(map.queryRenderedFeatures).toHaveBeenCalledWith({ x: 10, y: 20 }, { layers: ['buildings-fill'] });
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect).toHaveBeenCalledWith({ id: 'b1', nb: 'mission', cx: -122.4095, cy: 37.7605 });
+    });
 
-  it('clears the selection when the click lands on empty map', () => {
-    const { map, onSelect } = renderMap({ selectedId: 'b1' });
-    map.emit('load');
-    map.queryResult = [];
-    map.emit('click', null, { point: { x: 0, y: 0 } });
-    expect(onSelect).toHaveBeenCalledWith(null);
-  });
+    it('takes the first rendered feature that has a string id and a numeric center', () => {
+      const { map, onSelect } = renderMap();
+      map.emit('load');
+      map.queryResult = [
+        { properties: { id: 'no-center', nb: 'mission' } },
+        { properties: { id: 7, nb: 'mission', cx: 1, cy: 2 } },
+        tileFeature('b2', -122.41, 37.76, 'soma'),
+        tileFeature('b3'),
+      ];
+      map.emit('click', null, { point: { x: 1, y: 1 } });
+      expect(onSelect).toHaveBeenCalledWith({ id: 'b2', nb: 'soma', cx: -122.41, cy: 37.76 });
+    });
 
-  it('only picks buildings: the coverage outline never takes a click', () => {
-    const { map } = renderMap();
-    map.emit('load');
-    map.emit('click', null, { point: { x: 1, y: 1 } });
-    const options = map.queryRenderedFeatures.mock.calls[0]?.[1] as { layers: string[] };
-    expect(options.layers).toEqual(['buildings-fill']);
-    expect(options.layers).not.toContain('coverage-outline');
+    it('reports null when the click lands on empty map', () => {
+      const { map, onSelect } = renderMap({ selection: selection('b1') });
+      map.emit('load');
+      map.queryResult = [];
+      map.emit('click', null, { point: { x: 0, y: 0 } });
+      expect(onSelect).toHaveBeenCalledWith(null);
+    });
+
+    it('reports null when no rendered feature has what a selection needs', () => {
+      const { map, onSelect } = renderMap();
+      map.emit('load');
+      map.queryResult = [{ properties: { id: 'b1' } }];
+      map.emit('click', null, { point: { x: 0, y: 0 } });
+      expect(onSelect).toHaveBeenCalledWith(null);
+    });
+
+    it('only picks buildings: the coverage outline never takes a click', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      map.emit('click', null, { point: { x: 1, y: 1 } });
+      const options = map.queryRenderedFeatures.mock.calls[0]?.[1] as { layers: string[] };
+      expect(options.layers).toEqual(['buildings-fill']);
+      expect(options.layers).not.toContain('coverage-outline');
+    });
+
+    it('does nothing before the style has loaded', () => {
+      const { map, onSelect } = renderMap();
+      map.queryResult = [tileFeature('b1')];
+      map.emit('click', null, { point: { x: 1, y: 1 } });
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('only reports: the map does not move until the parent has made it the selection', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      map.queryResult = [tileFeature('b1')];
+      map.emit('click', null, { point: { x: 10, y: 20 } });
+      expect(map.easeTo).not.toHaveBeenCalled();
+    });
   });
 
   describe('hover', () => {
@@ -338,7 +416,7 @@ describe('MapView', () => {
       expect(layerCall(map, 'buildings-hover')).toMatchObject({ filter: idFilter(null) });
     });
 
-    it('outlines the building under the mouse', () => {
+    it('outlines the building under the mouse, by its id', () => {
       const { map } = renderMap();
       map.emit('load');
       hover(map, 'b1');
@@ -512,103 +590,304 @@ describe('MapView', () => {
   });
 
   describe('camera', () => {
-    const clickBuilding = (map: ReturnType<typeof lastMap>, id = 'b1') => {
-      map.queryResult = [{ properties: { id } }];
-      map.emit('click', null, { point: { x: 10, y: 20 } });
-    };
+    const paddingOfCall = (map: ReturnType<typeof lastMap>, index: number) =>
+      (map.easeTo.mock.calls[index]?.[0] as { padding: Record<string, number> }).padding;
 
-    it('eases to the building, zooming in to 16.5 and leaving room for the right panel', () => {
+    it('eases to the selection center, zooming in to 16.5 and leaving room for the right panel', () => {
       vi.stubGlobal('innerWidth', 1280);
       vi.stubGlobal('innerHeight', 800);
-      const { map } = renderMap();
+      const { map, update } = renderMap();
       map.emit('load');
-      clickBuilding(map);
+      update({ selection: selection('b1', -122.4095, 37.7605) });
       expect(map.easeTo).toHaveBeenCalledTimes(1);
-      const options = map.easeTo.mock.calls[0]?.[0] as {
-        center: [number, number];
-        zoom: number;
-        duration: number;
-        padding: unknown;
-      };
-      // Middle of the bounding box of the building's first ring.
-      expect(options.center[0]).toBeCloseTo(-122.4095, 6);
-      expect(options.center[1]).toBeCloseTo(37.7605, 6);
-      expect(options).toMatchObject({ zoom: 16.5, duration: 500 });
-      expect(options.padding).toEqual({ top: 0, left: 0, bottom: 0, right: 360 });
+      expect(map.easeTo).toHaveBeenCalledWith({
+        center: [-122.4095, 37.7605],
+        zoom: 16.5,
+        duration: 500,
+        padding: { top: 0, left: 0, bottom: 0, right: 360 },
+      });
+    });
+
+    it('flies to a selection made elsewhere, such as an address search, not only to a click', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      expect(map.easeTo).not.toHaveBeenCalled();
+      update({ selection: selection('found', -122.44, 37.78) });
+      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: [-122.44, 37.78] }));
+    });
+
+    it('flies for a click once the parent has made the clicked building the selection', () => {
+      const { map, onSelect, update } = renderMap();
+      map.emit('load');
+      map.queryResult = [tileFeature('b1', -122.41, 37.76)];
+      map.emit('click', null, { point: { x: 10, y: 20 } });
+      update({ selection: onSelect.mock.calls[0]?.[0] as Selection });
+      expect(map.easeTo).toHaveBeenCalledTimes(1);
+      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: [-122.41, 37.76] }));
+    });
+
+    it('flies again when the selection moves to another building', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ selection: selection('b1', -122.41, 37.76) });
+      update({ selection: selection('b2', -122.42, 37.77) });
+      expect(map.easeTo).toHaveBeenCalledTimes(2);
+      expect(map.easeTo).toHaveBeenLastCalledWith(expect.objectContaining({ center: [-122.42, 37.77] }));
+    });
+
+    it('does not fly again when the same building is set once more', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ selection: selection('b1') });
+      update({ selection: { ...selection('b1'), cx: -122.5 } });
+      update({ selection: selection('b1') });
+      expect(map.easeTo).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not fly when only the year, the filter or the callback changes', () => {
+      const { map, update } = renderMap({ selection: selection('b1') });
+      map.emit('load');
+      map.easeTo.mockClear();
+      update({ year: 2018 });
+      update({ storefrontOnly: true });
+      update({ onSelect: vi.fn() });
+      expect(map.easeTo).not.toHaveBeenCalled();
     });
 
     it('keeps a closer zoom instead of zooming out', () => {
-      const { map } = renderMap();
+      const { map, update } = renderMap();
       map.emit('load');
       map.zoom = 18.25;
-      clickBuilding(map);
+      update({ selection: selection('b1') });
       expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ zoom: 18.25 }));
     });
 
     it('leaves room for the bottom sheet on a narrow screen', () => {
       vi.stubGlobal('innerWidth', 390);
       vi.stubGlobal('innerHeight', 800);
-      const { map } = renderMap();
+      const { map, update } = renderMap();
       map.emit('load');
-      clickBuilding(map);
-      expect(map.easeTo).toHaveBeenCalledWith(
-        expect.objectContaining({ padding: { top: 0, left: 0, right: 0, bottom: 360 } }),
-      );
+      update({ selection: selection('b1') });
+      expect(paddingOfCall(map, 0)).toEqual({ top: 0, left: 0, right: 0, bottom: 360 });
     });
 
-    it('zeroes the side the previous click used when the screen crosses 640 px between two clicks', () => {
-      const { map } = renderMap();
+    it('zeroes the side the previous selection used when the screen crosses 640 px between two selections', () => {
+      const { map, update } = renderMap();
       map.emit('load');
-      const paddingOfCall = (index: number) =>
-        (map.easeTo.mock.calls[index]?.[0] as { padding: Record<string, number> }).padding;
 
       // Phone in portrait: a bottom sheet.
       vi.stubGlobal('innerWidth', 390);
       vi.stubGlobal('innerHeight', 844);
-      clickBuilding(map);
-      expect(paddingOfCall(0)).toEqual({ top: 0, left: 0, right: 0, bottom: 380 });
+      update({ selection: selection('b1') });
+      expect(paddingOfCall(map, 0)).toEqual({ top: 0, left: 0, right: 0, bottom: 380 });
 
       // Rotated to landscape: wide layout with a right panel. The old bottom padding must be cleared.
       vi.stubGlobal('innerWidth', 844);
       vi.stubGlobal('innerHeight', 390);
-      clickBuilding(map);
-      expect(paddingOfCall(1)).toEqual({ top: 0, left: 0, bottom: 0, right: 360 });
+      update({ selection: selection('b2') });
+      expect(paddingOfCall(map, 1)).toEqual({ top: 0, left: 0, bottom: 0, right: 360 });
 
       // And back: the old right padding must be cleared.
       vi.stubGlobal('innerWidth', 390);
       vi.stubGlobal('innerHeight', 844);
-      clickBuilding(map);
-      expect(paddingOfCall(2)).toEqual({ top: 0, left: 0, right: 0, bottom: 380 });
+      update({ selection: selection('b3') });
+      expect(paddingOfCall(map, 2)).toEqual({ top: 0, left: 0, right: 0, bottom: 380 });
     });
 
-    it('does not move when the click clears the selection', () => {
-      const { map } = renderMap({ selectedId: 'b1' });
+    it('does not move when the selection is cleared', () => {
+      const { map, update } = renderMap({ selection: selection('b1') });
       map.emit('load');
-      map.queryResult = [];
-      map.emit('click', null, { point: { x: 0, y: 0 } });
+      map.easeTo.mockClear();
+      update({ selection: null });
       expect(map.easeTo).not.toHaveBeenCalled();
     });
 
-    it('does not move for a building it has no geometry for', () => {
-      const { map, onSelect } = renderMap();
+    it('flies again to a building picked after the selection was cleared, even the same one', () => {
+      const { map, update } = renderMap();
       map.emit('load');
-      clickBuilding(map, 'unknown');
-      expect(onSelect).toHaveBeenCalledWith('unknown');
-      expect(map.easeTo).not.toHaveBeenCalled();
+      update({ selection: selection('b1') });
+      update({ selection: null });
+      update({ selection: selection('b1') });
+      expect(map.easeTo).toHaveBeenCalledTimes(2);
     });
 
-    it('does not move when the selection changes from outside the map', () => {
-      const { map, rerender, onSelect } = renderMap();
-      map.emit('load');
-      rerender(<MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId="b1" onSelect={onSelect} />);
-      rerender(<MapView buildings={buildings} year={2020} storefrontOnly={false} selectedId={null} onSelect={onSelect} />);
+    it('does not move before the style has loaded, and moves to a selection that is waiting when it has', () => {
+      const { map, update } = renderMap();
+      update({ selection: selection('b1', -122.41, 37.76) });
       expect(map.easeTo).not.toHaveBeenCalled();
+      map.emit('load');
+      expect(map.easeTo).toHaveBeenCalledTimes(1);
+      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: [-122.41, 37.76] }));
     });
 
-    it('does not move for a click before the style has loaded', () => {
+    it('does not move at load when there is no selection', () => {
       const { map } = renderMap();
-      clickBuilding(map);
+      map.emit('load');
       expect(map.easeTo).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('focus bounds', () => {
+    const missionBbox: [number, number, number, number] = [-122.43, 37.74, -122.39, 37.77];
+    const sunsetBbox: [number, number, number, number] = [-122.51, 37.74, -122.46, 37.77];
+
+    it('leaves the opening fit alone when there are no focus bounds, before and after the style loads', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      expect(map.fitBounds).not.toHaveBeenCalled();
+      const withNull = renderMap({ focusBounds: null });
+      withNull.map.emit('load');
+      expect(withNull.map.fitBounds).not.toHaveBeenCalled();
+    });
+
+    it('fits the map to the bbox with 60 px of padding when focus bounds appear', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      expect(map.fitBounds).toHaveBeenCalledTimes(1);
+      expect(map.fitBounds).toHaveBeenCalledWith(missionBbox, { padding: 60 });
+    });
+
+    it('fits again whenever the nonce changes, even for the same bbox, and for each new bbox', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      update({ focusBounds: { bbox: missionBbox, nonce: 2 } });
+      update({ focusBounds: { bbox: sunsetBbox, nonce: 3 } });
+      expect(map.fitBounds.mock.calls).toEqual([
+        [missionBbox, { padding: 60 }],
+        [missionBbox, { padding: 60 }],
+        [sunsetBbox, { padding: 60 }],
+      ]);
+    });
+
+    it('does not fit again for the same nonce, whatever else changes', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      update({ year: 2021 });
+      update({ storefrontOnly: true });
+      update({ selection: selection('b1') });
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      expect(map.fitBounds).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not fit when the focus bounds are cleared', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      update({ focusBounds: null });
+      expect(map.fitBounds).toHaveBeenCalledTimes(1);
+    });
+
+    it('fits to bounds asked for before the style has loaded, as the camera needs no style', () => {
+      const { map, update } = renderMap();
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      expect(map.fitBounds).toHaveBeenCalledWith(missionBbox, { padding: 60 });
+    });
+
+    it('moves nothing else: no selection flight', () => {
+      const { map, update } = renderMap();
+      map.emit('load');
+      update({ focusBounds: { bbox: missionBbox, nonce: 1 } });
+      expect(map.easeTo).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the buildings tiles fail to load', () => {
+    const failure = (sourceId?: string) => ({ error: new Error('Failed to fetch'), ...(sourceId ? { sourceId } : {}) });
+    const emitError = (map: ReturnType<typeof lastMap>, sourceId?: string) =>
+      act(() => map.emit('error', null, failure(sourceId)));
+    const emitSourceData = (map: ReturnType<typeof lastMap>, sourceId: string, loaded: boolean) =>
+      act(() => {
+        map.sourceLoaded = loaded;
+        map.emit('sourcedata', null, { sourceId, isSourceLoaded: loaded });
+      });
+
+    it('shows nothing while the tiles are fine', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('says the buildings map could not be loaded, with a Reload button, when the buildings source reports an error', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('Could not load the buildings map.');
+      expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument();
+    });
+
+    it('shows it for an error that arrives before the style has loaded, since the source may be what failed', () => {
+      const { map } = renderMap();
+      emitError(map, 'buildings');
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    });
+
+    it('reloads the page when Reload is pressed', () => {
+      const reload = vi.fn();
+      vi.stubGlobal('location', { ...window.location, reload });
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays silent for errors of other sources, such as the basemap or the coverage outline, and for errors of none', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'openmaptiles');
+      emitError(map, 'coverage');
+      emitError(map);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('listens on the map, not on a layer', () => {
+      const { map } = renderMap();
+      expect(map.handlers.filter(({ type }) => type === 'error')).toEqual([
+        { type: 'error', layer: null, handler: expect.any(Function) },
+      ]);
+    });
+
+    it('goes away again when the buildings source later finishes loading', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      emitSourceData(map, 'buildings', true);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(map.isSourceLoaded).toHaveBeenCalledWith('buildings');
+    });
+
+    it('stays while the buildings source is still loading, and for the data of other sources', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      emitSourceData(map, 'buildings', false);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      emitSourceData(map, 'openmaptiles', true);
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    });
+
+    it('comes back when the buildings source fails again after it had recovered', () => {
+      const { map } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      emitSourceData(map, 'buildings', true);
+      emitError(map, 'buildings');
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+    });
+
+    it('does not touch the map or the layers: the notice is a sibling of the map element', () => {
+      const { map, container } = renderMap();
+      map.emit('load');
+      emitError(map, 'buildings');
+      const alert = screen.getByRole('alert');
+      expect(container.querySelector('.map')?.contains(alert)).toBe(false);
+      expect(alert).toHaveClass('map-error');
+      expect(mocks.MockMap.instances).toHaveLength(1);
+      expect(map.remove).not.toHaveBeenCalled();
     });
   });
 

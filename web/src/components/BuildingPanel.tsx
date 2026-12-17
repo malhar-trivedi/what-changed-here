@@ -8,6 +8,13 @@ import { OtherRecords } from './OtherRecords';
 import { TenantRow } from './TenantRow';
 
 type Props = {
+  /**
+   * Whether the businesses of the building's neighborhood have arrived. Until `ready` the panel says that they load,
+   * or that they could not, and shows no tenants (so it never claims a building is empty before it knows).
+   */
+  status: 'loading' | 'error' | 'ready';
+  /** Asks again for the businesses after an `error`. */
+  onRetry: () => void;
   /** Every tenant of the building, storefront or not; the panel hides the others when `storefrontOnly`. */
   tenants: readonly Tenant[];
   /** The year selected on the slider. */
@@ -22,7 +29,17 @@ type Props = {
   onClose: () => void;
 };
 
-export function BuildingPanel({ tenants, year, firstYear, lastYear, storefrontOnly, onShowAll, onClose }: Props) {
+export function BuildingPanel({
+  status,
+  onRetry,
+  tenants,
+  year,
+  firstYear,
+  lastYear,
+  storefrontOnly,
+  onShowAll,
+  onClose,
+}: Props) {
   const visible = useMemo(() => visibleTenants(tenants, storefrontOnly), [tenants, storefrontOnly]);
   const hidden = storefrontOnly ? hiddenCount(tenants) : 0;
   // The heading comes from every tenant, so it does not change when the filter does.
@@ -46,14 +63,16 @@ export function BuildingPanel({ tenants, year, firstYear, lastYear, storefrontOn
     <aside className="building-panel" aria-label="Building details">
       <header className="building-panel-header">
         <div>
-          {address !== null && (
+          {status === 'ready' && address !== null && (
             <h2 ref={headingRef} className="building-address" tabIndex={-1}>
               {address}
             </h2>
           )}
-          <p ref={countRef} className="tenant-count" tabIndex={address === null ? -1 : undefined}>
-            {`${active.length} active in ${year} · ${visible.length} in all`}
-          </p>
+          {status === 'ready' && (
+            <p ref={countRef} className="tenant-count" tabIndex={address === null ? -1 : undefined}>
+              {`${active.length} active in ${year} · ${visible.length} in all`}
+            </p>
+          )}
           {hidden > 0 && (
             <p className="hidden-note">
               <span>{`${hidden} non-storefront ${hidden === 1 ? 'registration' : 'registrations'} hidden.`}</span>
@@ -68,38 +87,59 @@ export function BuildingPanel({ tenants, year, firstYear, lastYear, storefrontOn
         </button>
       </header>
       <div className="building-panel-body">
-        {active.length === 0 ? (
+        {status === 'loading' && (
           <div className="tenant-empty">
-            <p className="tenant-empty-title">
-              {onlyHiddenActive
-                ? `No storefront business registered here in ${year}.`
-                : `Nothing registered here in ${year}.`}
+            <p className="tenant-empty-title" role="status">
+              Loading businesses…
             </p>
-            <p className="tenant-empty-hint">Drag the slider to try another year.</p>
           </div>
-        ) : (
-          <ul className="tenant-list" data-testid="active-list">
-            {active.map(({ tenant, isNew, isClosed }, index) => (
-              <TenantRow
-                key={index}
-                tenant={tenant}
-                year={year}
-                firstYear={firstYear}
-                lastYear={lastYear}
-                isNew={isNew}
-                isClosed={isClosed}
-              />
-            ))}
-          </ul>
         )}
-        <OtherRecords
-          tenants={others}
-          year={year}
-          firstYear={firstYear}
-          lastYear={lastYear}
-          expanded={expanded}
-          onToggle={toggleExpanded}
-        />
+        {status === 'error' && (
+          <div className="tenant-empty">
+            <p className="tenant-empty-title" role="alert">
+              Could not load the businesses for this neighborhood.
+            </p>
+            <button type="button" className="reload-button" onClick={onRetry}>
+              Retry
+            </button>
+          </div>
+        )}
+        {status === 'ready' && (
+          <>
+            {active.length === 0 ? (
+              <div className="tenant-empty">
+                <p className="tenant-empty-title">
+                  {onlyHiddenActive
+                    ? `No storefront business registered here in ${year}.`
+                    : `Nothing registered here in ${year}.`}
+                </p>
+                <p className="tenant-empty-hint">Drag the slider to try another year.</p>
+              </div>
+            ) : (
+              <ul className="tenant-list" data-testid="active-list">
+                {active.map(({ tenant, isNew, isClosed }, index) => (
+                  <TenantRow
+                    key={index}
+                    tenant={tenant}
+                    year={year}
+                    firstYear={firstYear}
+                    lastYear={lastYear}
+                    isNew={isNew}
+                    isClosed={isClosed}
+                  />
+                ))}
+              </ul>
+            )}
+            <OtherRecords
+              tenants={others}
+              year={year}
+              firstYear={firstYear}
+              lastYear={lastYear}
+              expanded={expanded}
+              onToggle={toggleExpanded}
+            />
+          </>
+        )}
       </div>
     </aside>
   );

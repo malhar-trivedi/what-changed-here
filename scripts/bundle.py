@@ -2,16 +2,27 @@
 
     python scripts/bundle.py --db build/work.duckdb --out build/bundle \\
         --as-of 2026-12-14 --overture-release 2026-11-18.0 \\
-        --addresses data/mission_addresses.parquet
+        --addresses data/mission_addresses.parquet [--area mission|san-francisco]
 
-Writes meta.json, buildings.geojson, timelines.json and bridge.csv. The output depends only on the
-database, the addresses file and the arguments, so repeated runs give identical bytes. Without
-the addresses file bridge.csv is still written, with an empty address_check column
-(scripts/address_check.py).
+`--area` (default mission) is the area scripts/join.py was run for; it names the area in meta.json.
+
+Writes the whole-city layout of docs/bundle-contract.md into the output directory: meta.json,
+neighborhoods.json, timelines/<slug>.json (one file per neighborhood), search.json,
+buildings.geojsonl (the input of `make tiles`, which builds buildings.pmtiles from it) and
+bridge.csv. The old buildings.geojson and timelines.json are no longer written, and a copy left
+by an earlier run is deleted, as is a buildings.pmtiles that no longer matches the new
+buildings.geojsonl. The layout rules (slugs, neighborhoods, search labels, summaries) are in
+scripts/layout.py.
+
+The output depends only on the database, the addresses file and the arguments, so repeated runs
+give identical bytes. Without the addresses file bridge.csv is still written, with an empty
+address_check column (scripts/address_check.py). The run fails, writing nothing, when two
+neighborhood names share a slug or when a building's tenants have no neighborhood name.
 """
 import argparse
 import csv
 import json
+import shutil
 import sys
 from collections import defaultdict
 from datetime import date
@@ -20,14 +31,21 @@ from pathlib import Path
 import duckdb
 
 from address_check import address_check_rows, load_address_points
+from areas import AREAS, DEFAULT_AREA, get_area
+from layout import (
+    bbox_center, building_neighborhood, geometry_bbox, merge_bboxes, neighborhood_summaries,
+    search_rows, slug_table, tile_feature,
+)
 
-AREA = "mission"
 FIRST_YEAR = 2014
 CLOSED_UNKNOWN = "closed_unknown"
 BRIDGE_COLUMNS = ["uniqueid", "building_gers_id", "place_gers_id", "match_method", "score",
                   "distance_m", "address_agrees", "address_check"]
 PUBLIC_TENANT_KEYS = ("name", "address", "start", "end", "status", "category", "type", "place",
                       "storefront", "place_status")
+TILES = {"file": "buildings.pmtiles", "layer": "buildings", "minzoom": 11, "maxzoom": 16}
+# Files of earlier layouts and of the tiles built from an earlier buildings.geojsonl.
+STALE_FILES = ("buildings.geojson", "timelines.json", TILES["file"])
 
 
 def tenant_sort_key(tenant):
@@ -67,19 +85,25 @@ def write_text(path, text):
         handle.write(text)
 
 
+def one_entry_per_line(entries, opening, closing):
+    """A JSON array or object text with one entry per line; `entries` are JSON texts."""
+    return opening + "\n" + ",\n".join(entries) + "\n" + closing + "\n"
+
+
 def load_tenants(con):
     """All tenants grouped by building id, each list already in timeline order."""
     cur = con.execute(
         "SELECT building_gers_id, uniqueid, name, address, start_year, end_year, status, "
-        "category, type, place_gers_id, storefront, place_status FROM tenants"
+        "category, type, place_gers_id, storefront, place_status, neighborhood FROM tenants"
     )
     by_building = defaultdict(list)
     for (building, uniqueid, name, address, start, end, status, category, type_, place,
-         storefront, place_status) in cur.fetchall():
+         storefront, place_status, neighborhood) in cur.fetchall():
         by_building[building].append({
             "uniqueid": uniqueid, "name": name, "address": address, "start": start, "end": end,
             "status": status, "category": category, "type": type_, "place": place,
             "storefront": storefront, "place_status": place_status,
+            "neighborhood": neighborhood,
         })
     for tenants in by_building.values():
         tenants.sort(key=tenant_sort_key)
@@ -118,14 +142,32 @@ def bridge_rows(con, checks):
     return rows
 
 
-def build(db_path, out_dir, as_of, overture_release, addresses=None):
-    """Write the four bundle files into `out_dir`. Returns the meta dict.
+def building_records(by_building, geometries):
+    """One record per building, sorted by id: its tenants, geometry, bounding box and the name of
+    its neighborhood (the one most of its tenants hold). ValueError naming a building none of
+    whose tenants has a neighborhood name."""
+    records = []
+    for building in sorted(by_building):
+        tenants = by_building[building]
+        try:
+            name = building_neighborhood([t["neighborhood"] for t in tenants])
+        except ValueError:
+            raise ValueError(
+                f"building {building}: none of its {len(tenants)} tenants has a neighborhood name"
+            ) from None
+        geometry = geometries[building]
+        records.append({"id": building, "tenants": tenants, "geometry": geometry,
+                        "bbox": geometry_bbox(geometry), "neighborhood": name})
+    return records
+
+
+def build(db_path, out_dir, as_of, overture_release, addresses=None, *, area):
+    """Write the bundle files into `out_dir` for `area`. Returns the meta dict.
 
     `addresses` is the Overture addresses parquet file for the address check. When it is None or
     the file does not exist, the address_check column of bridge.csv is empty.
     """
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
     last_year = as_of.year
 
     con = duckdb.connect(str(db_path), read_only=True)
@@ -141,31 +183,58 @@ def build(db_path, out_dir, as_of, overture_release, addresses=None):
     finally:
         con.close()
 
-    features, timelines = [], []
-    for building in sorted(by_building):
-        tenants = by_building[building]
+    if not by_building:
+        raise ValueError("no registry row matched a building: there is no bundle to write")
+    records = building_records(by_building, geometries)
+    slugs = slug_table(record["neighborhood"] for record in records)
+
+    features, summary_records, search_buildings = [], [], []
+    timelines = defaultdict(list)                        # slug -> one JSON entry per building
+    for record in records:
+        building, tenants = record["id"], record["tenants"]
+        slug = slugs[record["neighborhood"]]
+        cx, cy = bbox_center(record["bbox"])
         storefronts = [t for t in tenants if t["storefront"]]
         properties = {"id": building, "n": len(tenants), **year_codes(tenants, last_year),
                       "ns": len(storefronts), **year_codes(storefronts, last_year, prefix="s")}
-        features.append(to_json(
-            {"type": "Feature", "properties": properties, "geometry": geometries[building]}))
+        features.append(to_json(tile_feature(properties, record["geometry"], slug, cx, cy)))
         public = [{key: t[key] for key in PUBLIC_TENANT_KEYS} for t in tenants]
-        timelines.append(f"{to_json(building)}:{to_json(public)}")
+        timelines[slug].append(f"{to_json(building)}:{to_json(public)}")
+        summary_records.append({"slug": slug, "name": record["neighborhood"],
+                                "bbox": record["bbox"], "tenants": tenants})
+        search_buildings.append({"id": building, "nb": slug, "cx": cx, "cy": cy,
+                                 "addresses": [t["address"] for t in tenants]})
+    summaries = neighborhood_summaries(summary_records, FIRST_YEAR, last_year)
 
     meta = {
-        "area": AREA,
+        "area": area.name,
         "registry_as_of": as_of.isoformat(),
         "overture_release": overture_release,
         "first_year": FIRST_YEAR,
         "last_year": last_year,
-        "building_count": len(by_building),
-        "tenant_count": sum(len(tenants) for tenants in by_building.values()),
+        "building_count": len(records),
+        "tenant_count": sum(len(record["tenants"]) for record in records),
+        "bbox": merge_bboxes(record["bbox"] for record in records),
+        "tiles": dict(TILES),
+        "neighborhood_count": len(summaries),
     }
 
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name in STALE_FILES:
+        (out_dir / name).unlink(missing_ok=True)
+    timelines_dir = out_dir / "timelines"
+    if timelines_dir.exists():
+        shutil.rmtree(timelines_dir)
+    timelines_dir.mkdir()
+    for slug, entries in timelines.items():
+        write_text(timelines_dir / f"{slug}.json", one_entry_per_line(entries, "{", "}"))
     write_text(out_dir / "meta.json", json.dumps(meta, indent=2) + "\n")
-    write_text(out_dir / "buildings.geojson",
-               '{"type":"FeatureCollection","features":[\n' + ",\n".join(features) + "\n]}\n")
-    write_text(out_dir / "timelines.json", "{\n" + ",\n".join(timelines) + "\n}\n")
+    write_text(out_dir / "neighborhoods.json",
+               one_entry_per_line((to_json(summary) for summary in summaries), "[", "]"))
+    write_text(out_dir / "search.json",
+               one_entry_per_line((to_json(row) for row in search_rows(search_buildings)),
+                                  "[", "]"))
+    write_text(out_dir / "buildings.geojsonl", "".join(f"{feature}\n" for feature in features))
     with open(out_dir / "bridge.csv", "w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(BRIDGE_COLUMNS)
@@ -180,13 +249,19 @@ def main(argv=None):
     parser.add_argument("--as-of", type=date.fromisoformat, required=True,
                         help="registry download date, YYYY-MM-DD")
     parser.add_argument("--overture-release", required=True)
+    parser.add_argument("--area", choices=list(AREAS), default=DEFAULT_AREA)
     parser.add_argument("--addresses", type=Path,
                         help="Overture addresses parquet file for the address check of bridge.csv")
     args = parser.parse_args(argv)
     if args.addresses is not None and not args.addresses.exists():
         print(f"{args.addresses} not found: address_check is left empty in bridge.csv",
               file=sys.stderr)
-    build(args.db, args.out, args.as_of, args.overture_release, args.addresses)
+    try:
+        build(args.db, args.out, args.as_of, args.overture_release, args.addresses,
+              area=get_area(args.area))
+    except ValueError as error:
+        print(f"bundle.py: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

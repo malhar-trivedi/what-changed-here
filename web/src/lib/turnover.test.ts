@@ -1,101 +1,91 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import type { BuildingCollection, Meta, Tenant, Timelines } from '../data/types';
-import { barHeightPx, columnFraction, turnoverByYear, turnoverScale, turnoverSummary } from './turnover';
+import type { Neighborhood, NeighborhoodYear } from '../data/types';
+import {
+  barHeightPx,
+  columnFraction,
+  turnoverFromNeighborhoods,
+  turnoverScale,
+  turnoverSummary,
+  type TurnoverRow,
+} from './turnover';
 
-const tenant = (overrides: Partial<Tenant>): Tenant => ({
-  name: 'Tenant',
-  address: '',
-  start: null,
-  end: null,
-  status: 'open',
-  category: null,
-  type: null,
-  place: null,
-  ...overrides,
+const yearRow = (
+  year: number,
+  arrivals: number,
+  departures: number,
+  storefront_arrivals = arrivals,
+  storefront_departures = departures,
+): NeighborhoodYear => ({ year, arrivals, departures, storefront_arrivals, storefront_departures });
+
+const neighborhood = (slug: string, years: NeighborhoodYear[]): Neighborhood => ({
+  slug,
+  name: slug,
+  bbox: [0, 0, 1, 1],
+  buildings: 1,
+  tenants: 1,
+  years,
 });
 
-const rowFor = (rows: ReturnType<typeof turnoverByYear>, year: number) => rows.find((row) => row.year === year);
+// Two neighborhoods over 2014 to 2016. Alpha has landlords in 2015 (all counts exceed the storefront counts).
+const alpha = neighborhood('alpha', [yearRow(2014, 1, 0), yearRow(2015, 5, 2, 3, 1), yearRow(2016, 0, 4, 0, 3)]);
+const beta = neighborhood('beta', [yearRow(2014, 2, 1), yearRow(2015, 1, 0), yearRow(2016, 7, 6, 6, 5)]);
 
-describe('turnoverByYear', () => {
-  it('has one zero-filled row for every year in range, in order', () => {
-    expect(turnoverByYear({}, 2014, 2016)).toEqual([
-      { year: 2014, arrivals: 0, departures: 0 },
-      { year: 2015, arrivals: 0, departures: 0 },
-      { year: 2016, arrivals: 0, departures: 0 },
+describe('turnoverFromNeighborhoods', () => {
+  it('sums every neighborhood for the whole city, one row per year in order', () => {
+    expect(turnoverFromNeighborhoods([alpha, beta], null, false)).toEqual([
+      { year: 2014, arrivals: 3, departures: 1 },
+      { year: 2015, arrivals: 6, departures: 2 },
+      { year: 2016, arrivals: 7, departures: 10 },
     ]);
   });
 
-  it('counts an arrival in the start year and a departure in the end year', () => {
-    const rows = turnoverByYear({ b: [tenant({ start: 2015, end: 2016, status: 'closed' })] }, 2014, 2017);
-    expect(rowFor(rows, 2014)).toEqual({ year: 2014, arrivals: 0, departures: 0 });
-    expect(rowFor(rows, 2015)).toEqual({ year: 2015, arrivals: 1, departures: 0 });
-    expect(rowFor(rows, 2016)).toEqual({ year: 2016, arrivals: 0, departures: 1 });
-    expect(rowFor(rows, 2017)).toEqual({ year: 2017, arrivals: 0, departures: 0 });
+  it('counts only storefront tenants with the storefront switch on', () => {
+    expect(turnoverFromNeighborhoods([alpha, beta], null, true)).toEqual([
+      { year: 2014, arrivals: 3, departures: 1 },
+      { year: 2015, arrivals: 4, departures: 1 },
+      { year: 2016, arrivals: 6, departures: 8 },
+    ]);
   });
 
-  it('counts a tenant that arrives and leaves in the same year as both', () => {
-    const rows = turnoverByYear({ b: [tenant({ start: 2015, end: 2015, status: 'closed' })] }, 2014, 2016);
-    expect(rowFor(rows, 2015)).toEqual({ year: 2015, arrivals: 1, departures: 1 });
+  it('takes the counts of one neighborhood when given its slug', () => {
+    expect(turnoverFromNeighborhoods([alpha, beta], 'beta', false)).toEqual([
+      { year: 2014, arrivals: 2, departures: 1 },
+      { year: 2015, arrivals: 1, departures: 0 },
+      { year: 2016, arrivals: 7, departures: 6 },
+    ]);
+    expect(turnoverFromNeighborhoods([alpha, beta], 'alpha', true)).toEqual([
+      { year: 2014, arrivals: 1, departures: 0 },
+      { year: 2015, arrivals: 3, departures: 1 },
+      { year: 2016, arrivals: 0, departures: 3 },
+    ]);
   });
 
-  it('adds up tenants, not buildings, across every building', () => {
-    const timelines: Timelines = {
-      a: [tenant({ start: 2015 }), tenant({ start: 2015 })],
-      b: [tenant({ start: 2015 }), tenant({ start: 2014, end: 2015, status: 'closed' })],
-    };
-    expect(rowFor(turnoverByYear(timelines, 2014, 2016), 2015)).toEqual({ year: 2015, arrivals: 3, departures: 1 });
+  it('has no rows for a slug that is not there, and none for no neighborhoods', () => {
+    expect(turnoverFromNeighborhoods([alpha, beta], 'nowhere', false)).toEqual([]);
+    expect(turnoverFromNeighborhoods([], null, false)).toEqual([]);
   });
 
-  it('leaves administratively closed rows out of both counts, as the map codes do', () => {
-    const timelines: Timelines = { b: [tenant({ start: 2015, end: null, status: 'closed_unknown' })] };
-    expect(turnoverByYear(timelines, 2014, 2016).every((row) => row.arrivals === 0 && row.departures === 0)).toBe(true);
+  it('runs from the first year to the last year present, zero-filling years a neighborhood has no row for', () => {
+    const early = neighborhood('early', [yearRow(2014, 1, 1), yearRow(2015, 2, 2)]);
+    const late = neighborhood('late', [yearRow(2016, 4, 4), yearRow(2017, 5, 5)]);
+    const rows: TurnoverRow[] = turnoverFromNeighborhoods([early, late], null, false);
+    expect(rows).toEqual([
+      { year: 2014, arrivals: 1, departures: 1 },
+      { year: 2015, arrivals: 2, departures: 2 },
+      { year: 2016, arrivals: 4, departures: 4 },
+      { year: 2017, arrivals: 5, departures: 5 },
+    ]);
   });
 
-  it('ignores null dates and dates outside the range', () => {
-    const timelines: Timelines = {
-      b: [
-        tenant({ start: null }),
-        tenant({ start: 2010, end: 2030, status: 'closed' }),
-        tenant({ start: 2013, end: 2013, status: 'closed' }),
-      ],
-    };
-    const rows = turnoverByYear(timelines, 2014, 2016);
-    expect(rows).toHaveLength(3);
-    expect(rows.every((row) => row.arrivals === 0 && row.departures === 0)).toBe(true);
-  });
-});
-
-describe('turnoverByYear for storefronts only', () => {
-  const timelines: Timelines = {
-    a: [
-      tenant({ start: 2015, end: 2016, status: 'closed', storefront: true }),
-      tenant({ start: 2015, end: 2016, status: 'closed', storefront: false }),
-    ],
-    b: [tenant({ start: 2015 }), tenant({ start: 2016, storefront: false })],
-  };
-
-  it('counts only the storefront tenants, treating a tenant without the field as one', () => {
-    const rows = turnoverByYear(timelines, 2014, 2016, true);
-    expect(rowFor(rows, 2015)).toEqual({ year: 2015, arrivals: 2, departures: 0 });
-    expect(rowFor(rows, 2016)).toEqual({ year: 2016, arrivals: 0, departures: 1 });
+  it('spans only the neighborhoods it sums', () => {
+    const early = neighborhood('early', [yearRow(2014, 1, 1)]);
+    const late = neighborhood('late', [yearRow(2016, 4, 4)]);
+    expect(turnoverFromNeighborhoods([early, late], 'late', false)).toEqual([{ year: 2016, arrivals: 4, departures: 4 }]);
   });
 
-  it('counts every tenant when the filter is off, and by default', () => {
-    const everyone = [
-      { year: 2014, arrivals: 0, departures: 0 },
-      { year: 2015, arrivals: 3, departures: 0 },
-      { year: 2016, arrivals: 1, departures: 2 },
-    ];
-    expect(turnoverByYear(timelines, 2014, 2016, false)).toEqual(everyone);
-    expect(turnoverByYear(timelines, 2014, 2016)).toEqual(everyone);
-  });
-
-  it('still counts administratively closed rows for neither', () => {
-    const adminClosed: Timelines = { b: [tenant({ start: 2015, status: 'closed_unknown', storefront: true })] };
-    expect(turnoverByYear(adminClosed, 2014, 2016, true).every((row) => row.arrivals === 0 && row.departures === 0)).toBe(
-      true,
-    );
+  it('does not change the neighborhoods it is given', () => {
+    const before = structuredClone([alpha, beta]);
+    turnoverFromNeighborhoods([alpha, beta], null, false);
+    expect([alpha, beta]).toEqual(before);
   });
 });
 
@@ -151,41 +141,5 @@ describe('columnFraction', () => {
 
   it('puts a lone column in the middle', () => {
     expect(columnFraction(0, 1)).toBe(0.5);
-  });
-});
-
-// The strip and the map must tell the same story: they follow one set of rules (docs/bundle-contract.md),
-// checked here on the bundle that ships in web/public/data.
-describe('against the bundle in public/data', () => {
-  const dataDir = join(import.meta.dirname, '..', '..', 'public', 'data');
-  const read = <T>(file: string): T => JSON.parse(readFileSync(join(dataDir, file), 'utf8')) as T;
-  const meta = read<Meta>('meta.json');
-  const buildings = read<BuildingCollection>('buildings.geojson');
-  const timelines = read<Timelines>('timelines.json');
-  const rows = turnoverByYear(timelines, meta.first_year, meta.last_year);
-
-  const buildingsWithCode = (year: number, codes: number[]): number =>
-    buildings.features.filter((feature) => codes.includes(feature.properties[`y${year}`] ?? 0)).length;
-
-  it('has a row for every year of the bundle', () => {
-    expect(rows.map((row) => row.year)).toEqual(
-      Array.from({ length: meta.last_year - meta.first_year + 1 }, (_, i) => meta.first_year + i),
-    );
-  });
-
-  it('shows arrivals in exactly the years the map has arrival colors', () => {
-    for (const row of rows) {
-      const buildingCount = buildingsWithCode(row.year, [1, 3]);
-      expect(row.arrivals > 0, `arrivals ${row.year}`).toBe(buildingCount > 0);
-      expect(buildingCount, `buildings with arrivals ${row.year}`).toBeLessThanOrEqual(row.arrivals);
-    }
-  });
-
-  it('shows departures in exactly the years the map has departure colors', () => {
-    for (const row of rows) {
-      const buildingCount = buildingsWithCode(row.year, [2, 3]);
-      expect(row.departures > 0, `departures ${row.year}`).toBe(buildingCount > 0);
-      expect(buildingCount, `buildings with departures ${row.year}`).toBeLessThanOrEqual(row.departures);
-    }
   });
 });

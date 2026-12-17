@@ -1,16 +1,16 @@
 import { AttributionControl, Map as MapLibreMap, type PointLike } from 'maplibre-gl';
-import { useEffect, useRef } from 'react';
-import type { BuildingCollection } from '../data/types';
-import { pickBuildingId } from '../lib/buildingId';
+import { useEffect, useRef, useState } from 'react';
+import type { Bbox, Meta, Selection } from '../data/types';
+import { pickBuildingId, pickSelection } from '../lib/buildingId';
+import { buildingSourceSpec, registerPmtilesProtocol } from '../lib/buildingSource';
 import { selectionCamera } from '../lib/camera';
-import { boundsRectangle, collectionBounds, featureCentroid } from '../lib/geometry';
+import { boundsRectangle } from '../lib/geometry';
 import { coverageLayer, fillLayer, hoverLayer, outlineCasingLayer, outlineLayer } from '../lib/mapLayers';
 import {
   COVERAGE_SOURCE_ID,
   FILL_LAYER_ID,
+  FIT_PADDING_PX,
   HOVER_LAYER_ID,
-  INITIAL_CENTER,
-  INITIAL_ZOOM,
   MAX_BOUNDS,
   MIN_ZOOM,
   OUTLINE_CASING_LAYER_ID,
@@ -23,77 +23,109 @@ import {
   selectedOutlineFilter,
 } from '../lib/mapStyle';
 
+/** A request to show an area: the map fits `bbox` each time `nonce` is a new number, so the same area can be asked for again. */
+export type FocusBounds = { bbox: Bbox; nonce: number };
+
+/** Space left around a focused area, in pixels. */
+const FOCUS_PADDING_PX = 60;
+
 type Props = {
-  buildings: BuildingCollection;
+  /** Where the building tiles are, and the area of the data, which the map opens on. */
+  meta: Meta;
   year: number;
   /** Colors the buildings by their storefront-only codes instead of the all-registrations codes. */
   storefrontOnly: boolean;
-  selectedId: string | null;
-  onSelect: (id: string | null) => void;
+  /** The selected building. The map outlines it and, when it changes to another building, flies to it. */
+  selection: Selection | null;
+  /** The building under a click, or null for empty ground. */
+  onSelect: (selection: Selection | null) => void;
+  /** An area to show, such as a neighborhood the user chose. Null or absent leaves the map where it is. */
+  focusBounds?: FocusBounds | null;
 };
 
 /** Whether the primary input can hover. jsdom has no matchMedia, so tests default to true. */
 const canHover = () => typeof window.matchMedia !== 'function' || window.matchMedia('(hover: hover)').matches;
 
-export function MapView({ buildings, year, storefrontOnly, selectedId, onSelect }: Props) {
+/** Brings a selected building into view, clear of the building panel. */
+function flyTo(map: MapLibreMap, { cx, cy }: Selection) {
+  map.easeTo(
+    selectionCamera({
+      center: [cx, cy],
+      zoom: map.getZoom(),
+      width: window.innerWidth,
+      height: window.innerHeight,
+    }),
+  );
+}
+
+export function MapView({ meta, year, storefrontOnly, selection, onSelect, focusBounds = null }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  /** The map from its creation to its removal; the camera needs no style, so this is set before `load`. */
+  const mapRef = useRef<MapLibreMap | null>(null);
   /** The map once its style has loaded and the building layers exist; null before and after. */
   const readyMap = useRef<MapLibreMap | null>(null);
   /** Newest props, so the long-lived map callbacks never act on stale ones. */
-  const latest = useRef({ year, storefrontOnly, selectedId, onSelect });
+  const latest = useRef({ year, storefrontOnly, selection, onSelect, focusBounds });
+  const selectedId = selection?.id ?? null;
+  /** The buildings source reported an error and has not loaded since: the map would show no buildings and say nothing. */
+  const [tilesFailed, setTilesFailed] = useState(false);
 
   useEffect(() => {
-    latest.current = { year, storefrontOnly, selectedId, onSelect };
+    latest.current = { year, storefrontOnly, selection, onSelect, focusBounds };
   });
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
+    registerPmtilesProtocol();
+    const sourceLayer = meta.tiles.layer;
     const map = new MapLibreMap({
       container,
       style: STYLE_URL,
-      center: INITIAL_CENTER,
-      zoom: INITIAL_ZOOM,
+      bounds: meta.bbox,
+      fitBoundsOptions: { padding: FIT_PADDING_PX },
       minZoom: MIN_ZOOM,
       maxBounds: MAX_BOUNDS,
       attributionControl: false,
     });
     map.addControl(new AttributionControl({ compact: true }), 'top-right');
+    mapRef.current = map;
     let disposed = false;
-
-    const featuresById = new Map(buildings.features.map((feature) => [feature.properties.id, feature]));
 
     map.on('load', () => {
       if (disposed) return;
-      const { year: currentYear, storefrontOnly: currentStorefrontOnly, selectedId: currentId } = latest.current;
+      const { year: currentYear, storefrontOnly: currentStorefrontOnly, selection: current } = latest.current;
+      const currentId = current?.id ?? null;
       // The coverage outline goes in first, so every building layer is drawn over it.
-      const coverage = collectionBounds(buildings);
-      if (coverage) {
-        map.addSource(COVERAGE_SOURCE_ID, { type: 'geojson', data: boundsRectangle(coverage) });
-        map.addLayer(coverageLayer());
-      }
-      map.addSource(SOURCE_ID, { type: 'geojson', data: buildings, promoteId: 'id' });
-      map.addLayer(fillLayer(currentYear, currentStorefrontOnly));
+      map.addSource(COVERAGE_SOURCE_ID, { type: 'geojson', data: boundsRectangle(meta.bbox) });
+      map.addLayer(coverageLayer());
+      map.addSource(SOURCE_ID, buildingSourceSpec(meta));
+      map.addLayer(fillLayer(sourceLayer, currentYear, currentStorefrontOnly));
       // Under the selection casing, so a selected building keeps its outline on top.
-      map.addLayer(hoverLayer(null));
-      map.addLayer(outlineCasingLayer(currentId));
-      map.addLayer(outlineLayer(currentId));
+      map.addLayer(hoverLayer(sourceLayer, null));
+      map.addLayer(outlineCasingLayer(sourceLayer, currentId));
+      map.addLayer(outlineLayer(sourceLayer, currentId));
       readyMap.current = map;
+      // A building picked while the style was still loading has had no flight yet.
+      if (current) flyTo(map, current);
     });
 
+    // A failed buildings source (a missing or unreadable pmtiles file) leaves a basemap with nothing on it, so it is
+    // said out loud. Errors of the basemap are its own business. A source that loads afterwards, such as after a
+    // transient network error, takes the notice away again.
+    map.on('error', (event) => {
+      if ((event as { sourceId?: string }).sourceId === SOURCE_ID) setTilesFailed(true);
+    });
+    map.on('sourcedata', (event) => {
+      if (event.sourceId === SOURCE_ID && map.isSourceLoaded(SOURCE_ID)) setTilesFailed(false);
+    });
+
+    // A click only reports what is under it; the parent makes it the selection, and the effect below flies there.
     map.on('click', (event) => {
       if (!readyMap.current) return;
       const features = map.queryRenderedFeatures(event.point, { layers: [FILL_LAYER_ID] });
-      const id = pickBuildingId(features);
-      latest.current.onSelect(id);
-      if (id === null) return; // clearing the selection leaves the camera where it is
-      const feature = featuresById.get(id);
-      const center = feature ? featureCentroid(feature) : null;
-      if (center) {
-        const zoom = map.getZoom();
-        map.easeTo(selectionCamera({ center, zoom, width: window.innerWidth, height: window.innerHeight }));
-      }
+      latest.current.onSelect(pickSelection(features));
     });
     // The hover line is for devices that can hover. Moves fire constantly, so the map is touched only
     // when the hovered building changes. A camera move under a still pointer fires no mouse event, so
@@ -129,9 +161,10 @@ export function MapView({ buildings, year, storefrontOnly, selectedId, onSelect 
     return () => {
       disposed = true;
       readyMap.current = null;
+      mapRef.current = null;
       map.remove();
     };
-  }, [buildings]);
+  }, [meta]);
 
   // Changing the year or the storefront filter only swaps the paint expressions, which read another property of
   // the same features; the source is never reloaded.
@@ -149,5 +182,32 @@ export function MapView({ buildings, year, storefrontOnly, selectedId, onSelect 
     map.setFilter(OUTLINE_LAYER_ID, selectedOutlineFilter(selectedId));
   }, [selectedId]);
 
-  return <div ref={containerRef} className="map" />;
+  // Whenever another building becomes the selection, from a click or from anywhere else, the camera follows. The
+  // same building set again, or the selection cleared, leaves the camera where it is.
+  useEffect(() => {
+    const map = readyMap.current;
+    const current = latest.current.selection;
+    if (map && current) flyTo(map, current);
+  }, [selectedId]);
+
+  // Each new request fits the area in view. Nothing is fitted for a request already handled, or for none.
+  const focusNonce = focusBounds?.nonce;
+  useEffect(() => {
+    const requested = latest.current.focusBounds;
+    if (mapRef.current && requested) mapRef.current.fitBounds(requested.bbox, { padding: FOCUS_PADDING_PX });
+  }, [focusNonce]);
+
+  return (
+    <>
+      <div ref={containerRef} className="map" />
+      {tilesFailed && (
+        <div className="map-error" role="alert">
+          <p>Could not load the buildings map.</p>
+          <button type="button" className="map-error-reload" onClick={() => window.location.reload()}>
+            Reload
+          </button>
+        </div>
+      )}
+    </>
+  );
 }
