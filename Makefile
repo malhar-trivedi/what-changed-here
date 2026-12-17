@@ -16,6 +16,10 @@
 #                 ALLOW_AREA_CHANGE=1 overrides.
 #   make extract  download the Overture buildings, places and addresses of the area into data/
 #                 (needs the network; skips what data/ already holds for the release)
+#   make web      build the web app into web/dist and serve it at http://localhost:4173 until
+#                 you press Ctrl-C (WEB_PORT=5000 changes the port); needs npm ci in web/ once and
+#                 the data in web/public/data (make bundle tiles publish); the preview server
+#                 answers the range requests the map tiles need, a plain static server does not
 #   make test     run the pytest suite (needs pytest in the same Python)
 # AREA is mission (the default, the small dev and test area) or san-francisco (the whole city); its
 # input files are data/<prefix>_{buildings,places,addresses}.parquet (scripts/areas.py), and
@@ -33,6 +37,7 @@ AREA ?= mission
 BUNDLE_DIR ?= build/bundle
 PUBLISH_DIR ?= web/public/data
 TIPPECANOE ?= tippecanoe
+WEB_PORT ?= 4173
 # Set to 1 to let make publish replace the area in PUBLISH_DIR with another one.
 ALLOW_AREA_CHANGE ?=
 # What the app loads from PUBLISH_DIR besides the timelines/ directory.
@@ -47,7 +52,7 @@ META_AREA = $(PYTHON) -c 'import json, sys; print(json.load(open(sys.argv[1])).g
 # Nothing here declares prerequisites, so make -j bundle tiles publish would start them all at once.
 .NOTPARALLEL:
 
-.PHONY: bundle tiles publish extract test
+.PHONY: bundle tiles publish extract web test
 
 bundle:
 	$(PYTHON) scripts/join.py --data-dir data --db build/work.duckdb --as-of $(AS_OF) --area $(AREA)
@@ -80,6 +85,13 @@ publish:
 # The overturemaps command is looked up on PATH: put the directory of $(PYTHON) first on it.
 extract:
 	PATH="$(abspath $(dir $(PYTHON))):$$PATH" $(PYTHON) scripts/extract_overture.py --area $(AREA) --release $(OVERTURE_RELEASE)
+
+# Builds into web/dist, then serves that folder; the server runs until it is stopped. A server already
+# running on the port makes the second step fail, so stop it first or pick another WEB_PORT.
+web:
+	@test -d web/node_modules || { echo "make web: web/node_modules not found; run: cd web && npm ci" >&2; exit 1; }
+	cd web && npm run build
+	cd web && npm run preview -- --port $(WEB_PORT)
 
 test:
 	$(PYTHON) -m pytest tests -q

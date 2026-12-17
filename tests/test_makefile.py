@@ -286,6 +286,33 @@ def test_the_bundle_recipe_gives_bundle_py_the_places_file_of_the_area(area, pre
     assert f"--addresses data/{prefix}_addresses.parquet" in command
 
 
+# ---- web --------------------------------------------------------------------------------------
+
+def test_web_builds_the_app_and_then_serves_it_on_the_default_port():
+    """`make -n` prints the recipe without running it, so this builds and serves nothing."""
+    run = make("web", "-n")
+    assert run.returncode == 0, run.stderr
+    assert "npm run build" in run.stdout
+    assert "npm run preview -- --port 4173" in run.stdout
+    assert run.stdout.index("npm run build") < run.stdout.index("npm run preview")
+
+
+def test_web_port_can_be_changed():
+    run = make("web", "-n", WEB_PORT=5000)
+    assert run.returncode == 0, run.stderr
+    assert "npm run preview -- --port 5000" in run.stdout
+    assert "--port 4173" not in run.stdout
+
+
+def test_web_says_what_to_do_when_the_web_dependencies_are_not_installed(tmp_path):
+    """Run from a copy of the Makefile in an empty directory, where there is no web/node_modules."""
+    shutil.copy(REPO / "Makefile", tmp_path / "Makefile")
+    run = subprocess.run(["make", "-C", str(tmp_path), "web"], capture_output=True, text=True)
+    assert run.returncode != 0
+    assert "npm ci" in run.stderr
+    assert not (tmp_path / "web").exists()
+
+
 # ---- tiles ------------------------------------------------------------------------------------
 
 def test_tiles_fails_with_a_message_when_tippecanoe_is_missing(tmp_path):
