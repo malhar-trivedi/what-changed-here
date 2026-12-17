@@ -1,4 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { createElement, startTransition } from 'react';
+import { createRoot } from 'react-dom/client';
 import type { Tenant, Timelines } from './types';
 import { clearTimelinesCache, useTimelines } from './useTimelines';
 
@@ -214,5 +216,71 @@ describe('useTimelines', () => {
       await act(async () => pending[0]!.resolve(timelinesOf('cleared')));
       expect(result.current).toMatchObject({ status: 'idle', timelines: null });
     });
+  });
+
+  // The window: a neighborhood finishes loading after React rendered "loading" for it but before the effect that
+  // would have registered a listener for it. Its first request was abandoned when the user left it, so nothing is
+  // listening, and the effect finds the cache already full. Without a render of its own the panel stays on loading.
+  it('is ready when the neighborhood it came back to finished loading between the render and the effect', async () => {
+    const reactGlobals = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const actEnvironment = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
+    // Outside act, React lets a transition render yield to the browser, which is how a request can finish mid-render.
+    reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
+    const log: string[] = [];
+    const statuses: string[] = [];
+    const pending: ((body: unknown) => void)[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            // A plain object, so the body is read in microtasks only.
+            pending.push((body) =>
+              resolve({ ok: true, status: 200, json: () => (log.push('json'), Promise.resolve(body)) } as Response),
+            );
+          }),
+      ),
+    );
+
+    let armed = false;
+    function Probe({ nb }: { nb: string }) {
+      const state = useTimelines(nb);
+      statuses.push(`${nb}:${state.status}`);
+      return null;
+    }
+    // Rendered after the probe in the same pass: it finishes the first request of A, then keeps React busy for longer
+    // than a time slice, so React yields before it commits and the request completes in the gap.
+    function Busy() {
+      if (armed) {
+        armed = false;
+        log.push('finish A');
+        pending[0]!(timelinesOf('A'));
+        const end = performance.now() + 25;
+        while (performance.now() < end) {
+          /* wait */
+        }
+      }
+      return null;
+    }
+    const harness = (nb: string) => createElement('div', null, createElement(Probe, { nb }), createElement(Busy));
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      root.render(harness('A'));
+      await vi.waitFor(() => expect(pending).toHaveLength(1));
+      root.render(harness('B'));
+      await vi.waitFor(() => expect(pending).toHaveLength(2));
+
+      armed = true;
+      startTransition(() => root.render(harness('A')));
+      await vi.waitFor(() => expect(statuses.at(-1)).toBe('A:ready'), { timeout: 500 });
+      // The window was real: A's response had been read before this render was committed.
+      expect(log).toEqual(['finish A', 'json']);
+      expect(statuses.slice(-2)).toEqual(['A:loading', 'A:ready']);
+    } finally {
+      root.unmount();
+      reactGlobals.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
+    }
   });
 });

@@ -54,7 +54,13 @@ export function useTimelines(nb: string | null): TimelinesState {
   }
 
   useEffect(() => {
-    if (nb === null || loaded.has(nb)) return;
+    if (nb === null) return;
+    if (loaded.has(nb)) {
+      // It finished after this render was drawn but before this effect ran, when nothing was listening for it
+      // (an abandoned request that is not ours any more). The render saw "loading", so draw again to read the cache.
+      setArrivals((count) => count + 1);
+      return;
+    }
     let current = true;
     request(nb).then(
       () => {
