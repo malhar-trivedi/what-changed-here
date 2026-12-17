@@ -406,7 +406,7 @@ needs_city_places = pytest.mark.skipif(
 def test_the_city_places_give_53211_rows_with_the_measured_group_counts():
     rows = places.place_rows(SF_PLACES)
     assert len(rows) == 53211                    # the Overture release 2026-11-18.0
-    assert group_counts(rows) == [7033, 4848, 1981, 1597, 37752]
+    assert group_counts(rows) == [7033, 4848, 1980, 1597, 37753]
     # measured: 42,319 with a phone, 43,372 with a website (729 empty website strings are null)
     assert sum(row[6] is not None for row in rows) == 42319
     assert sum(row[7] is not None for row in rows) == 43372

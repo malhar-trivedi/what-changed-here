@@ -32,9 +32,10 @@ HIERARCHY_GROUPS = {
 }
 CULTURAL_AND_HISTORIC = "cultural_and_historic"
 ARTS_AND_SIGHTS = 2
-# Within cultural_and_historic, these are not sights: they go to Everything else.
+# Within cultural_and_historic, these are not sights: they go to Everything else. A primary that
+# ends with _place_of_worship, or is exactly place_of_worship or religious_organization.
 WORSHIP_SUFFIX = "_place_of_worship"
-RELIGIOUS_ORGANIZATION = "religious_organization"
+NOT_SIGHTS = ("place_of_worship", "religious_organization")
 
 # One row per place of the file that passes the three rules, apart from the blank name, which
 # is judged in Python with the same strip() as the trimming.
@@ -51,12 +52,13 @@ def group_of(hierarchy_first, primary):
     """The group id (0 to 4, an index into GROUP_LABELS) of a place.
 
     `hierarchy_first` is taxonomy.hierarchy[1] (None when the place has no hierarchy) and
-    `primary` is taxonomy.primary. cultural_and_historic is Arts & Sights unless the place is a
-    place of worship or a religious organization, which is Everything else.
+    `primary` is taxonomy.primary. cultural_and_historic is Arts & Sights unless the primary
+    category ends with _place_of_worship or is place_of_worship or religious_organization, which
+    is Everything else.
     """
     if hierarchy_first == CULTURAL_AND_HISTORIC:
         worship = primary is not None and (
-            primary.endswith(WORSHIP_SUFFIX) or primary == RELIGIOUS_ORGANIZATION)
+            primary.endswith(WORSHIP_SUFFIX) or primary in NOT_SIGHTS)
         return EVERYTHING_ELSE if worship else ARTS_AND_SIGHTS
     return HIERARCHY_GROUPS.get(hierarchy_first, EVERYTHING_ELSE)
 

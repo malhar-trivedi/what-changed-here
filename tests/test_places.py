@@ -53,7 +53,7 @@ def test_group_of_maps_the_first_hierarchy_level_to_the_group_of_the_contract(
 
 @pytest.mark.parametrize("primary", [
     "christian_place_of_worship", "roman_catholic_place_of_worship", "jewish_place_of_worship",
-    "religious_organization",
+    "place_of_worship", "religious_organization",
 ])
 def test_places_of_worship_and_religious_organizations_are_everything_else(primary):
     assert places.group_of("cultural_and_historic", primary) == 4
@@ -61,6 +61,7 @@ def test_places_of_worship_and_religious_organizations_are_everything_else(prima
 
 def test_the_worship_rule_applies_to_cultural_and_historic_only():
     assert places.group_of("arts_and_entertainment", "christian_place_of_worship") == 2
+    assert places.group_of("arts_and_entertainment", "place_of_worship") == 2
     assert places.group_of("shopping", "religious_organization") == 1
 
 
