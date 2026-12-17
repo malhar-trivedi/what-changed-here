@@ -67,3 +67,22 @@ def test_command_line_prints_the_file_prefix_for_the_makefile():
     code, out, err = prefix_of("nope")
     assert code != 0 and out == ""
     assert "mission" in err and "san-francisco" in err
+
+
+# ---- the two docs lines that named the Mission only or a number the run disproved --------------
+
+DOCS = Path(__file__).resolve().parent.parent / "docs"
+
+
+def test_the_bundle_contract_names_the_addresses_file_of_any_area_by_its_prefix():
+    contract = (DOCS / "bundle-contract.md").read_text(encoding="utf-8")
+    assert "data/<prefix>_addresses.parquet" in contract
+    assert "data/mission_addresses.parquet" not in contract
+    assert {area.prefix for area in AREAS.values()} == {"mission", "sf"}
+
+
+def test_the_m4_plan_corrects_the_count_the_tippecanoe_proof_claimed():
+    """The proof said all 5,385 buildings are kept; the run found 5,372 at zoom 11 without the flag."""
+    plan = (DOCS / "plan-m4.md").read_text(encoding="utf-8")
+    claim = next(line for line in plan.splitlines() if "keeps all 5,385 buildings" in line)
+    assert "5,372" in claim and "--no-tiny-polygon-reduction" in claim
