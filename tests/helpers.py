@@ -82,15 +82,21 @@ def registry_row(uniqueid, at, dba="Some Shop", owner="Some Owner", address="100
     }
 
 
-def place_row(place_id, at, name, category="cafe", status="open", address="x"):
+def place_row(place_id, at, name, category="cafe", status="open", address="x", *,
+              confidence=0.9, locality=None, taxonomy=None, phones=None, websites=None):
     """One Overture place. `address` is the freeform text of its first address (None for none).
 
     The default address "x" agrees with no registry address. The place link checks keep a link
     scoring under 0.95 only when the addresses agree, so a test whose name pair scores under 0.95
     must pass an explicit `address=` that agrees with the registry row's address.
+
+    The keyword arguments are what places.json reads: `locality` of the first address,
+    `taxonomy` as (primary, hierarchy) or None, and the lists `phones` and `websites` (None
+    for none).
     """
     return {"id": place_id, "at": at, "name": name, "category": category, "status": status,
-            "address": address}
+            "address": address, "confidence": confidence, "locality": locality,
+            "taxonomy": taxonomy, "phones": phones, "websites": websites}
 
 
 def write_addresses(path, points):
@@ -129,29 +135,52 @@ def write_dataset(data_dir, registry, buildings, places=(), area=MISSION):
         "TO ? (FORMAT parquet)", [str(area.data_file(data_dir, "buildings"))],
     )
 
+    write_places(area.data_file(data_dir, "places"), places, con)
+    con.close()
+
+
+def write_places(path, places, con=None):
+    """Write a parquet file shaped like the Overture places theme (the columns the pipeline reads).
+
+    `places` are `place_row` dicts. Pass `con` (a DuckDB connection with spatial loaded) to reuse
+    one; it is left open.
+    """
+    own = con is None
+    if own:
+        con = duckdb.connect()
+        con.execute("LOAD spatial")
     con.execute(
-        "CREATE TABLE p (id VARCHAR, wkt VARCHAR, name VARCHAR, category VARCHAR, status VARCHAR, "
-        "address VARCHAR)"
+        "CREATE OR REPLACE TABLE p (id VARCHAR, wkt VARCHAR, name VARCHAR, category VARCHAR, "
+        "status VARCHAR, address VARCHAR, confidence DOUBLE, locality VARCHAR, "
+        "tax_primary VARCHAR, tax_hierarchy VARCHAR[], tax_missing BOOLEAN, phones VARCHAR[], "
+        "websites VARCHAR[])"
     )
     # DuckDB writes a zero-row parquet file without the geometry type, which then reads back as a
     # BLOB. Real snapshots are never empty, so a placeholder far from the Mission stands in.
     places = list(places) or [place_row("far_away", (-122.5, 37.5), "Far Away Place")]
     for place in places:
         lon, lat = place["at"]
+        primary, hierarchy = place["taxonomy"] or (None, None)
         con.execute(
-            "INSERT INTO p VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO p VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [place["id"], f"POINT ({lon} {lat})", place["name"], place["category"], place["status"],
-             place["address"]],
+             place["address"], place["confidence"], place["locality"], primary, hierarchy,
+             place["taxonomy"] is None, place["phones"], place["websites"]],
         )
     con.execute(
         """COPY (
-             SELECT id, ST_GeomFromText(wkt) AS geometry, 0.9::DOUBLE AS confidence,
+             SELECT id, ST_GeomFromText(wkt) AS geometry, confidence,
                     {'primary': name} AS names, status AS operating_status,
-                    category AS basic_category, [{'freeform': address}] AS addresses
+                    category AS basic_category,
+                    [{'freeform': address, 'locality': locality}] AS addresses,
+                    CASE WHEN tax_missing THEN NULL
+                         ELSE {'primary': tax_primary, 'hierarchy': tax_hierarchy} END AS taxonomy,
+                    phones, websites
              FROM p ORDER BY id
-           ) TO ? (FORMAT parquet)""", [str(area.data_file(data_dir, "places"))],
+           ) TO ? (FORMAT parquet)""", [str(path)],
     )
-    con.close()
+    if own:
+        con.close()
 
 
 def run_join(workdir, registry, buildings, places=(), as_of=AS_OF, area=MISSION):
@@ -163,18 +192,21 @@ def run_join(workdir, registry, buildings, places=(), as_of=AS_OF, area=MISSION)
 
 
 def run_pipeline(workdir, registry, buildings, places=(), as_of=AS_OF, area=MISSION):
-    """Run join then bundle on a synthetic dataset. Returns the bundle directory."""
+    """Run join then bundle on a synthetic dataset, places.json included. Returns the bundle
+    directory."""
     workdir = Path(workdir)
     db_path = run_join(workdir, registry, buildings, places, as_of, area)
     out_dir = workdir / "bundle"
-    bundle.build(db_path, out_dir, as_of, OVERTURE_RELEASE, area=area)
+    bundle.build(db_path, out_dir, as_of, OVERTURE_RELEASE, area=area,
+                 places=area.data_file(workdir / "data", "places"))
     return out_dir
 
 
 def read_bundle(out_dir):
     """Parse the bundle files of the whole-city layout into one dict.
 
-    `features` are the lines of buildings.geojsonl, `timeline_files` maps each slug to its
+    `places` is the rows of places.json, None when the bundle has none. `features` are the lines
+    of buildings.geojsonl, `timeline_files` maps each slug to its
     timelines/<slug>.json mapping and `timelines` merges those mappings into one {building id:
     tenants} (a building id in two files is an error).
     """
@@ -196,6 +228,7 @@ def read_bundle(out_dir):
         "meta": load("meta.json"),
         "neighborhoods": load("neighborhoods.json"),
         "search": load("search.json"),
+        "places": load("places.json") if (out_dir / "places.json").exists() else None,
         "features": [json.loads(line) for line in lines],
         "timeline_files": timeline_files,
         "timelines": timelines,

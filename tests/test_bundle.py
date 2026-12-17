@@ -18,7 +18,8 @@ from helpers import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-FLAT_FILES = ["meta.json", "neighborhoods.json", "search.json", "buildings.geojsonl", "bridge.csv"]
+FLAT_FILES = ["meta.json", "neighborhoods.json", "search.json", "places.json",
+              "buildings.geojsonl", "bridge.csv"]
 OLD_LAYOUT_FILES = ["buildings.geojson", "timelines.json", "buildings.pmtiles"]
 TENANT_KEYS = ["name", "address", "start", "end", "status", "category", "type", "place",
                "storefront", "place_status"]
@@ -30,6 +31,10 @@ LANDLORD = "531120"        # a NAICS code that makes a row a non-storefront
 AT_A = center(0, 0)
 AT_B = center(1, 0)
 BUILDINGS = {"b1": square_wkt(*cell(0, 0)), "b2": square_wkt(*cell(1, 0))}
+# The places.json entry of meta.json. A dataset written without places holds the one placeholder
+# place of tests/helpers.py (Far Away Place), which places.json keeps like any open place.
+GROUPS = ["Food & Drink", "Shopping", "Arts & Sights", "Parks & Recreation", "Everything else"]
+PLACES_META_ONE = {"file": "places.json", "count": 1, "min_confidence": 0.6, "groups": GROUPS}
 
 
 def make_bundle(tmp_path, registry, buildings=None, places=(), as_of=AS_OF):
@@ -278,10 +283,11 @@ def test_meta_json_fields_and_counts(tmp_path):
         "bbox": [-122.42, 37.76, -122.4188, 37.7602],
         "tiles": {"file": "buildings.pmtiles", "layer": "buildings", "minzoom": 11, "maxzoom": 16},
         "neighborhood_count": 1,
+        "places": PLACES_META_ONE,
     }
     assert list(parsed["meta"]) == [
         "area", "registry_as_of", "overture_release", "first_year", "last_year",
-        "building_count", "tenant_count", "bbox", "tiles", "neighborhood_count",
+        "building_count", "tenant_count", "bbox", "tiles", "neighborhood_count", "places",
     ]
     assert list(parsed["meta"]["tiles"]) == ["file", "layer", "minzoom", "maxzoom"]
     assert parsed["meta"]["building_count"] == len(parsed["features"])
@@ -645,11 +651,148 @@ def test_command_line_scripts_write_every_file_identically_on_every_run(tmp_path
             check=True, capture_output=True, text=True)
         subprocess.run(
             [sys.executable, str(REPO / "scripts" / "bundle.py"), "--db", str(db), "--out", str(out),
-             "--as-of", "2026-12-14", "--overture-release", OVERTURE_RELEASE],
+             "--as-of", "2026-12-14", "--overture-release", OVERTURE_RELEASE,
+             "--places", str(MISSION.data_file(data_dir, "places"))],
             check=True, capture_output=True, text=True)
         outputs.append(read_files(out))
     assert outputs[0] == outputs[1]
     assert set(outputs[0]) == set(FLAT_FILES) | {"timelines/mission.json"}
+
+
+# ---- places.json ------------------------------------------------------------------------------
+
+RESTAURANT = ("indian_restaurant", ["food_and_drink", "restaurant", "indian_restaurant"])
+PLACES = [
+    place_row("p1", AT_A, "Zuni Cafe", taxonomy=RESTAURANT, address="1658 Market St",
+              locality="San Francisco", phones=["+14156247559"], websites=["http://zuni.example/"]),
+    place_row("p2", AT_B, "Valencia Books", taxonomy=("bookstore", ["shopping", "bookstore"]),
+              address=None),
+    place_row("p3", AT_B, "Gone For Good", status="permanently_closed"),
+    place_row("p4", AT_B, "Not Sure", confidence=0.59),
+    place_row("p5", AT_B, "Cafe Ñandú", taxonomy=("cafe", ["food_and_drink", "cafe"]),
+              address=None),
+]
+PLACE_ROWS = [          # by group, then name ignoring case
+    [*(round(c, 6) for c in AT_B), 0, "Cafe Ñandú", "Cafe", None, None, None],
+    [*(round(c, 6) for c in AT_A), 0, "Zuni Cafe", "Indian Restaurant",
+     "1658 Market St, San Francisco", "+14156247559", "http://zuni.example/"],
+    [*(round(c, 6) for c in AT_B), 1, "Valencia Books", "Bookstore", None, None, None],
+]
+
+
+def places_bundle(tmp_path, places=PLACES, **options):
+    return run_pipeline(tmp_path, [row("r1")], BUILDINGS, places, **options)
+
+
+def test_places_json_holds_the_open_confident_places_as_rows_of_the_contract(tmp_path):
+    parsed = read_bundle(places_bundle(tmp_path))
+    assert parsed["places"] == PLACE_ROWS
+
+
+def test_places_json_is_one_compact_row_per_line_like_search_json(tmp_path):
+    out_dir = places_bundle(tmp_path)
+    text = (out_dir / "places.json").read_text(encoding="utf-8")
+    entries = ",\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in PLACE_ROWS)
+    assert text == "[\n" + entries + "\n]\n"
+    assert "Cafe Ñandú" in text                        # UTF-8 as it is, not \u escapes
+
+
+def test_meta_json_names_the_places_file_its_count_the_confidence_and_the_groups(tmp_path):
+    meta = read_bundle(places_bundle(tmp_path))["meta"]
+    assert meta["places"] == {"file": "places.json", "count": 3, "min_confidence": 0.6,
+                              "groups": GROUPS}
+    assert list(meta["places"]) == ["file", "count", "min_confidence", "groups"]
+
+
+def test_the_places_count_in_meta_json_is_the_number_of_rows(tmp_path):
+    parsed = read_bundle(places_bundle(tmp_path))
+    assert parsed["meta"]["places"]["count"] == len(parsed["places"])
+
+
+def test_places_json_is_identical_when_run_twice(tmp_path):
+    one = read_files(places_bundle(tmp_path / "one"))
+    two = read_files(places_bundle(tmp_path / "two"))
+    assert one["places.json"] == two["places.json"] != b""
+    assert one == two
+
+
+def test_places_json_does_not_depend_on_the_order_of_the_places_file(tmp_path):
+    forward = read_files(places_bundle(tmp_path / "forward", PLACES))
+    backward = read_files(places_bundle(tmp_path / "backward", PLACES[::-1]))
+    assert forward["places.json"] == backward["places.json"]
+
+
+def test_places_json_is_the_same_file_for_the_city_area_as_for_the_mission(tmp_path):
+    mission = read_files(places_bundle(tmp_path / "m", area=MISSION))
+    city = read_files(places_bundle(tmp_path / "c", area=get_area("san-francisco")))
+    assert mission["places.json"] == city["places.json"]
+    assert b"Zuni Cafe" in mission["places.json"]
+
+
+def test_places_do_not_change_the_other_files_of_the_bundle(tmp_path):
+    """The places of the Overture file are not tenants: no other file mentions them."""
+    few = read_files(places_bundle(tmp_path / "few", PLACES[:1]))
+    many = read_files(places_bundle(tmp_path / "many", PLACES))
+    assert few["places.json"] != many["places.json"]
+    for name in few:
+        if name not in ("places.json", "meta.json"):
+            assert few[name] == many[name], name
+
+
+def test_a_bundle_built_without_a_places_file_has_no_places_json_and_no_meta_entry(tmp_path):
+    db = run_join(tmp_path, [row("r1")], BUILDINGS, PLACES)
+    out_dir = tmp_path / "bundle"
+    out_dir.mkdir()
+    (out_dir / "places.json").write_text("stale", encoding="utf-8")         # an earlier run's
+    meta = bundle.build(db, out_dir, AS_OF, OVERTURE_RELEASE, area=MISSION)
+    assert "places" not in meta
+    assert "places" not in json.loads((out_dir / "meta.json").read_text(encoding="utf-8"))
+    assert not (out_dir / "places.json").exists()
+
+
+def test_a_missing_places_file_is_an_error_and_nothing_is_written(tmp_path):
+    db = run_join(tmp_path, [row("r1")], BUILDINGS)
+    with pytest.raises(FileNotFoundError, match="no_such_places.parquet"):
+        bundle.build(db, tmp_path / "bundle", AS_OF, OVERTURE_RELEASE, area=MISSION,
+                     places=tmp_path / "no_such_places.parquet")
+    assert not (tmp_path / "bundle").exists()
+
+
+def run_bundle_command(tmp_path, *options):
+    """join.py then bundle.py on a synthetic Mission dataset with PLACES; the bundle.py process."""
+    data_dir = tmp_path / "data"
+    write_dataset(data_dir, [row("r1")], BUILDINGS, PLACES)
+    db = tmp_path / "work.duckdb"
+    subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "join.py"), "--data-dir", str(data_dir),
+         "--db", str(db), "--as-of", "2026-12-14"], check=True, capture_output=True, text=True)
+    return subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "bundle.py"), "--db", str(db),
+         "--out", str(tmp_path / "bundle"), "--as-of", "2026-12-14",
+         "--overture-release", OVERTURE_RELEASE, *options], capture_output=True, text=True)
+
+
+def test_bundle_command_takes_the_places_file(tmp_path):
+    run = run_bundle_command(
+        tmp_path, "--places", str(MISSION.data_file(tmp_path / "data", "places")))
+    assert run.returncode == 0, run.stderr
+    parsed = read_bundle(tmp_path / "bundle")
+    assert parsed["places"] == PLACE_ROWS
+    assert parsed["meta"]["places"]["count"] == 3
+
+
+def test_bundle_command_without_the_places_option_writes_no_places_layer(tmp_path):
+    run = run_bundle_command(tmp_path)
+    assert run.returncode == 0, run.stderr
+    assert not (tmp_path / "bundle" / "places.json").exists()
+    assert "places" not in read_bundle(tmp_path / "bundle")["meta"]
+
+
+def test_bundle_command_reports_a_missing_places_file_and_fails(tmp_path):
+    run = run_bundle_command(tmp_path, "--places", str(tmp_path / "no_such_places.parquet"))
+    assert run.returncode != 0
+    assert "no_such_places.parquet" in run.stderr and "Traceback" not in run.stderr
+    assert not (tmp_path / "bundle").exists()
 
 
 # ---- the whole-city layout ------------------------------------------------------------------
@@ -693,7 +836,8 @@ def test_the_old_single_files_and_stale_tiles_are_removed_and_stale_timelines_to
                   "timelines/stale.json", "timelines/noe-valley.json"):
         (out_dir / stale).write_text("{}", encoding="utf-8")
     db = run_join(tmp_path, CITY_REGISTRY, CITY_BUILDINGS)
-    bundle.build(db, out_dir, AS_OF, OVERTURE_RELEASE, area=MISSION)
+    bundle.build(db, out_dir, AS_OF, OVERTURE_RELEASE, area=MISSION,
+                 places=MISSION.data_file(tmp_path / "data", "places"))
     assert sorted(read_files(out_dir)) == sorted(
         FLAT_FILES + ["timelines/castro-upper-market.json", "timelines/mission.json"])
     assert not any((out_dir / name).exists() for name in OLD_LAYOUT_FILES)
@@ -713,8 +857,9 @@ def test_meta_json_has_the_bbox_of_all_buildings_the_tiles_and_the_neighborhood_
         "bbox": [-122.42, 37.76, -122.4168, 37.7602],
         "tiles": {"file": "buildings.pmtiles", "layer": "buildings", "minzoom": 11, "maxzoom": 16},
         "neighborhood_count": 2,
+        "places": PLACES_META_ONE,
     }
-    assert list(city["meta"])[-3:] == ["bbox", "tiles", "neighborhood_count"]
+    assert list(city["meta"])[-4:] == ["bbox", "tiles", "neighborhood_count", "places"]
     assert city["meta"]["neighborhood_count"] == len(city["neighborhoods"])
 
 

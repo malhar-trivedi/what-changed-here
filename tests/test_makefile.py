@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-PUBLISHED = ["meta.json", "neighborhoods.json", "search.json", "buildings.pmtiles"]
+PUBLISHED = ["meta.json", "neighborhoods.json", "search.json", "places.json", "buildings.pmtiles"]
 
 pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
 needs_tippecanoe = pytest.mark.skipif(
@@ -55,6 +55,24 @@ def test_publish_copies_the_served_files_and_the_timelines_into_publish_dir(tmp_
         **{name: f"new {name}" for name in PUBLISHED},
         "timelines/mission.json": "{}", "timelines/castro-upper-market.json": "{}",
     }
+
+
+def test_publish_copies_places_json(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle)
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert (target / "places.json").read_text(encoding="utf-8") == "new places.json"
+
+
+def test_publish_deletes_an_old_places_json_before_copying_the_new_one(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle)
+    target.mkdir()
+    (target / "places.json").write_text("old", encoding="utf-8")
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert (target / "places.json").read_text(encoding="utf-8") == "new places.json"
 
 
 def test_publish_deletes_the_old_files_there_first(tmp_path):
@@ -245,6 +263,27 @@ def test_the_makefile_header_names_the_two_things_make_does_not_fetch():
     text = " ".join(header)
     assert "brew install tippecanoe" in text and "system" in text
     assert "data/registry.csv" in text and "DataSF" in text and "by hand" in text
+
+
+def test_the_makefile_header_names_places_json_among_the_files_bundle_and_publish_handle():
+    header = []
+    for line in (REPO / "Makefile").read_text(encoding="utf-8").splitlines():
+        if not line.startswith("#"):
+            break
+        header.append(line)
+    assert "places.json" in " ".join(header)
+
+
+# ---- bundle -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("area, prefix", [("mission", "mission"), ("san-francisco", "sf")])
+def test_the_bundle_recipe_gives_bundle_py_the_places_file_of_the_area(area, prefix):
+    """`make -n` prints the recipe without running it."""
+    run = make("bundle", "-n", AREA=area)
+    assert run.returncode == 0, run.stderr
+    [command] = [line for line in run.stdout.splitlines() if "scripts/bundle.py" in line]
+    assert f"--places data/{prefix}_places.parquet" in command
+    assert f"--addresses data/{prefix}_addresses.parquet" in command
 
 
 # ---- tiles ------------------------------------------------------------------------------------
