@@ -1,9 +1,18 @@
+import type { PlaceRow } from '../lib/places';
 import type { SearchRow } from '../lib/search';
-import type { Meta, Neighborhood } from './types';
-import { isMeta, isNeighborhoods, isSearchRows, isTimelines } from './validate';
+import type { Meta, Neighborhood, PlacesInfo } from './types';
+import { isMeta, isNeighborhoods, isPlaceRows, isSearchRows, isTimelines } from './validate';
 
-/** A file of the data bundle, as named under `<BASE_URL>data/`. The map streams `buildings.pmtiles` itself. */
-export type DataFile = 'meta.json' | 'neighborhoods.json' | 'search.json' | `timelines/${string}.json`;
+/**
+ * A file of the data bundle, as named under `<BASE_URL>data/`. The map streams `buildings.pmtiles` itself. The places
+ * file is the one `meta.places.file` names (`places.json`).
+ */
+export type DataFile =
+  | 'meta.json'
+  | 'neighborhoods.json'
+  | 'search.json'
+  | `timelines/${string}.json`
+  | `${string}.json`;
 
 /** What the app needs at start: the totals, and one summary per neighborhood. Tenants load per neighborhood. */
 export type Bundle = {
@@ -48,6 +57,9 @@ export const loadTimelines = (slug: string) => fetchJson(`timelines/${slug}.json
 
 /** One row per building with an address, for the address search. Loaded on the first use of the search box. */
 export const loadSearchIndex = (): Promise<SearchRow[]> => fetchJson('search.json', isSearchRows);
+
+/** The Overture places, one row each, from the file meta.json names. Loaded the first time the places layer is shown. */
+export const loadPlaces = ({ file }: PlacesInfo): Promise<PlaceRow[]> => fetchJson(file as DataFile, isPlaceRows);
 
 /** Loads meta.json first, then neighborhoods.json. */
 export async function loadBundle(): Promise<Bundle> {

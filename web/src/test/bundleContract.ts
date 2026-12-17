@@ -1,11 +1,13 @@
-// Test support: checks a data bundle against the rules of docs/bundle-contract.md (Layout, M4: whole city).
+// Test support: checks a data bundle against the rules of docs/bundle-contract.md (Layout, M4: whole city; and
+// places.json, M4b).
 // Everything here holds for any valid bundle (sample or real). It must never depend on
 // what a bundle contains: a particular year, place, building or tenant count.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Bbox, BuildingFeature, Meta, Neighborhood, NeighborhoodYear, Tenant, Timelines } from '../data/types';
-import { isMeta, isNeighborhoods, isTimelines } from '../data/validate';
+import { isMeta, isNeighborhoods, isPlaceRows, isTimelines } from '../data/validate';
+import { PLACE_GROUPS, type PlaceRow } from '../lib/places';
 import { buildingAddress } from '../lib/tenants';
 
 /**
@@ -19,6 +21,8 @@ export type RawBundle = {
   /** The parsed timelines/<slug>.json files, by slug. */
   timelines: Record<string, unknown>;
   search: unknown;
+  /** The parsed places.json. A bundle has it exactly when `meta.places` says so (M4b); an older one has none. */
+  places?: unknown;
   buildings?: readonly unknown[];
 };
 
@@ -43,6 +47,7 @@ export function readBundleDir(dir: string): RawBundle {
       .map((file) => [file.slice(0, -'.json'.length), readJson(join('timelines', file))]),
   );
   const geojsonl = join(dir, 'buildings.geojsonl');
+  const hasPlaces = existsSync(join(dir, 'places.json'));
   const buildings = existsSync(geojsonl)
     ? readFileSync(geojsonl, 'utf8')
         .split('\n')
@@ -54,6 +59,7 @@ export function readBundleDir(dir: string): RawBundle {
     neighborhoods: readJson('neighborhoods.json'),
     timelines,
     search: readJson('search.json'),
+    ...(hasPlaces ? { places: readJson('places.json') } : {}),
     ...(buildings ? { buildings } : {}),
   };
 }
@@ -128,7 +134,7 @@ const inside = ([w, s, e, n]: Bbox, [west, south, east, north]: Bbox): boolean =
  * Every way the bundle breaks the contract, as readable messages. Empty means it is valid.
  * Shape problems (a missing key, last_year before first_year, a bad status) come back alone, first.
  */
-export function contractViolations({ meta, neighborhoods, timelines: timelineFiles, search, buildings }: RawBundle): string[] {
+export function contractViolations({ meta, neighborhoods, timelines: timelineFiles, search, places, buildings }: RawBundle): string[] {
   const shapeProblems: string[] = [];
   if (!isMeta(meta)) shapeProblems.push('meta.json does not have the expected shape');
   if (!isNeighborhoods(neighborhoods)) shapeProblems.push('neighborhoods.json does not have the expected shape');
@@ -136,6 +142,7 @@ export function contractViolations({ meta, neighborhoods, timelines: timelineFil
     if (!isTimelines(file)) shapeProblems.push(`timelines/${slug}.json does not have the expected shape`);
   }
   if (!Array.isArray(search) || !search.every(isSearchRow)) shapeProblems.push('search.json does not have the expected shape');
+  if (places !== undefined && !isPlaceRows(places)) shapeProblems.push('places.json does not have the expected shape');
   if (buildings && !buildings.every(isBuildingFeature)) shapeProblems.push('buildings.geojsonl does not have the expected shape');
   if (shapeProblems.length > 0 || !isMeta(meta) || !isNeighborhoods(neighborhoods)) return shapeProblems;
   const files = timelineFiles as Record<string, Timelines>;
@@ -226,6 +233,7 @@ export function contractViolations({ meta, neighborhoods, timelines: timelineFil
   }
 
   checkSearch(rows, neighborhoods, files, fileOf, tenantsOf, features, problems);
+  checkPlaces(meta, places as PlaceRow[] | undefined, problems);
   return problems;
 }
 
@@ -397,4 +405,54 @@ function checkSearch(
     const hasAddress = buildingAddress(files[slug]?.[id] ?? []) !== null;
     if (hasAddress && !rowIds.has(id)) problems.push(`${id}: has an address but no search row`);
   }
+}
+
+const PLACE_GROUP_LABELS = PLACE_GROUPS.map(({ label }) => label);
+/** Words of the Overture category with the underscores turned to spaces and each word capitalized: `Indian Restaurant`. */
+const CATEGORY_TEXT = /^[A-Z0-9][a-z0-9]*(?: [A-Z0-9][a-z0-9]*)*$/;
+/** E.164: a plus and 7 to 15 digits. */
+const E164 = /^\+\d{7,15}$/;
+
+const hasSixDecimalsAtMost = (value: number): boolean => Number(value.toFixed(6)) === value;
+/** Text with something in it and no space around it. */
+const isTrimmedText = (value: string): boolean => value !== '' && value === value.trim();
+
+function checkPlaces(meta: Meta, rows: readonly PlaceRow[] | undefined, problems: string[]) {
+  const info = meta.places;
+  if (!info) {
+    if (rows !== undefined) problems.push('places.json is there, but meta.json has no places entry (meta.places)');
+    return;
+  }
+  if (rows === undefined) {
+    problems.push('meta.places names a places file, but the bundle has no places.json');
+    return;
+  }
+  if (info.file !== 'places.json') problems.push(`meta.places file is ${info.file}, expected places.json`);
+  if (info.count !== rows.length) problems.push(`meta.places count ${info.count} but places.json has ${rows.length} rows`);
+  if (info.min_confidence !== 0.6) problems.push(`meta.places min_confidence is ${info.min_confidence}, expected 0.6`);
+  if (JSON.stringify(info.groups) !== JSON.stringify(PLACE_GROUP_LABELS)) {
+    problems.push(`meta.places groups is ${JSON.stringify(info.groups)}, expected ${JSON.stringify(PLACE_GROUP_LABELS)}`);
+  }
+
+  rows.forEach(([lon, lat, group, name, category, address, phone, website], index) => {
+    const where = `places row ${index} (${JSON.stringify(name)})`;
+    if (!hasSixDecimalsAtMost(lon)) problems.push(`${where}: lon ${lon} has more than 6 decimals`);
+    if (!hasSixDecimalsAtMost(lat)) problems.push(`${where}: lat ${lat} has more than 6 decimals`);
+    if (!isTrimmedText(name)) problems.push(`${where}: name is blank or has space around it`);
+    if (category !== null && !CATEGORY_TEXT.test(category)) {
+      problems.push(`${where}: category ${JSON.stringify(category)} is not the Overture category with each word capitalized`);
+    }
+    if (address !== null && !isTrimmedText(address)) problems.push(`${where}: address ${JSON.stringify(address)} is empty or has space around it, expected null for none`);
+    if (phone !== null && !E164.test(phone)) problems.push(`${where}: phone ${JSON.stringify(phone)} is not E.164`);
+    if (website !== null && !isTrimmedText(website)) problems.push(`${where}: website ${JSON.stringify(website)} is empty or has space around it, expected null for none`);
+
+    // Sorted by group, then name without regard to case, then lon, then lat. The Overture id, which breaks a tie, is not written.
+    const previous = rows[index - 1];
+    if (previous) {
+      const [beforeName, afterName] = [previous[3].toLowerCase(), name.toLowerCase()];
+      const order =
+        previous[2] - group || (beforeName < afterName ? -1 : beforeName > afterName ? 1 : 0) || previous[0] - lon || previous[1] - lat;
+      if (order > 0) problems.push(`${where}: not sorted by group, name (case-insensitive), lon, lat`);
+    }
+  });
 }

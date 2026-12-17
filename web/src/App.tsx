@@ -10,8 +10,10 @@ import { YearSlider } from './components/YearSlider';
 import type { Bundle } from './data/load';
 import type { Selection, Tenant } from './data/types';
 import { useBundle } from './data/useBundle';
+import { usePlaces } from './data/usePlaces';
 import { useSearchIndex } from './data/useSearchIndex';
 import { useTimelines } from './data/useTimelines';
+import type { PlaceSelection } from './lib/places';
 import { turnoverFromNeighborhoods, turnoverSummary } from './lib/turnover';
 import { usePlayback } from './lib/usePlayback';
 import { initialYear } from './lib/years';
@@ -50,9 +52,23 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
   const [storefrontOnly, setStorefrontOnly] = useState(true);
   // The invitation to click stays until the first building has been picked, then never returns.
   const [everSelected, setEverSelected] = useState(false);
+  // The Overture places: the dots ignore the year and the storefront switch. They are on, and every group is shown,
+  // until the controls that change them exist. A place and a building are never selected together.
+  const [placesOn] = useState(true);
+  const [placeGroup] = useState<number | null>(null);
+  const [selectedPlace, setSelectedPlace] = useState<PlaceSelection | null>(null);
+  const places = usePlaces(meta.places, placesOn);
+  // Anything that selects a building, or nothing, closes the place: a click on a building or on empty ground, and
+  // the address search.
   const handleSelect = useCallback((next: Selection | null) => {
     setSelection(next);
+    setSelectedPlace(null);
     if (next !== null) setEverSelected(true);
+  }, []);
+  // A place closes the building. No place leaves the building as it is.
+  const handleSelectPlace = useCallback((next: PlaceSelection | null) => {
+    setSelectedPlace(next);
+    if (next !== null) setSelection(null);
   }, []);
   // The picker scopes the strip and the summary to one neighborhood (a slug), or to the whole city (null). It never
   // follows the selection: a building found elsewhere leaves the scope as it is.
@@ -96,6 +112,9 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
         selection={selection}
         onSelect={handleSelect}
         focusBounds={focusBounds}
+        places={{ rows: places.rows, group: placeGroup, visible: placesOn }}
+        selectedPlace={selectedPlace}
+        onSelectPlace={handleSelectPlace}
       />
       <h1 className="app-title">What Changed Here</h1>
       <div className="top-left">

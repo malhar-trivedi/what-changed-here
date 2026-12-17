@@ -3,6 +3,8 @@ import type { ComponentProps } from 'react';
 import type { Meta, Selection } from '../data/types';
 import { boundsRectangle } from '../lib/geometry';
 import { fillColorExpression, fillOpacityExpression, idFilter, selectedOutlineFilter } from '../lib/mapStyle';
+import { placesSourceSpec, selectedPlaceFilter } from '../lib/placeLayers';
+import { placeFeatures, type PlaceRow } from '../lib/places';
 import { MapView } from './MapView';
 
 type Handler = (event?: unknown) => void;
@@ -14,7 +16,10 @@ const mocks = vi.hoisted(() => {
     static instances: MockMap[] = [];
     handlers: { type: string; layer: string | null; handler: Handler }[] = [];
     canvas = { style: { cursor: '' } };
+    /** What a query over the building layer finds. */
     queryResult: unknown[] = [];
+    /** What a query over the places layers finds. */
+    placeResult: unknown[] = [];
     /** The layers of the basemap style, as `map.getStyle().layers` answers once the style has loaded. */
     styleLayers: Record<string, unknown>[] = [];
     getStyle = vi.fn(() => ({ layers: this.styleLayers }));
@@ -27,9 +32,23 @@ const mocks = vi.hoisted(() => {
       else if (typeof a === 'function') this.handlers.push({ type, layer: null, handler: a });
     });
     addControl = vi.fn();
-    addSource = vi.fn();
+    /** The sources added so far, each with the calls a GeoJSON source answers. */
+    sources: Record<string, { setData: ReturnType<typeof vi.fn>; getClusterExpansionZoom: ReturnType<typeof vi.fn> }> = {};
+    /** What `getClusterExpansionZoom` resolves to: the zoom at which a cluster falls apart. */
+    expansionZoom = 16;
+    addSource = vi.fn((id: string, _spec?: unknown) => {
+      this.sources[id] = {
+        setData: vi.fn(),
+        getClusterExpansionZoom: vi.fn((_clusterId: number) => Promise.resolve(this.expansionZoom)),
+      };
+    });
+    getSource = vi.fn((id: string) => this.sources[id]);
     removeSource = vi.fn();
-    addLayer = vi.fn();
+    /** Like the real map, a layer joins the style: before `beforeId` when given, else on top. The array is replaced, never changed in place, so a list shared by several tests stays as it was. */
+    addLayer = vi.fn((layer: Record<string, unknown>, beforeId?: string) => {
+      const at = beforeId === undefined ? -1 : this.styleLayers.findIndex(({ id }) => id === beforeId);
+      this.styleLayers = at < 0 ? [...this.styleLayers, layer] : [...this.styleLayers.slice(0, at), layer, ...this.styleLayers.slice(at)];
+    });
     setPaintProperty = vi.fn();
     setLayoutProperty = vi.fn();
     setFilter = vi.fn();
@@ -41,7 +60,9 @@ const mocks = vi.hoisted(() => {
     /** Whether the buildings source has no request outstanding, as `map.isSourceLoaded` answers. */
     sourceLoaded = false;
     isSourceLoaded = vi.fn((_id: string) => this.sourceLoaded);
-    queryRenderedFeatures = vi.fn((_point?: unknown, _options?: unknown) => this.queryResult);
+    queryRenderedFeatures = vi.fn((_point?: unknown, options?: { layers?: string[] }) =>
+      options?.layers?.some((id) => id.startsWith('places-')) ? this.placeResult : this.queryResult,
+    );
     remove = vi.fn();
     emit(type: string, layer: string | null = null, event: unknown = {}) {
       for (const h of this.handlers) if (h.type === type && h.layer === layer) h.handler(event);
@@ -981,6 +1002,517 @@ describe('MapView', () => {
     expect(map.canvas.style.cursor).toBe('pointer');
     map.emit('mouseleave', 'buildings-fill');
     expect(map.canvas.style.cursor).toBe('');
+  });
+
+  describe('places', () => {
+    const placesMeta: Meta = {
+      ...meta,
+      places: {
+        file: 'places.json',
+        count: 3,
+        min_confidence: 0.6,
+        groups: ['Food & Drink', 'Shopping', 'Arts & Sights', 'Parks & Recreation', 'Everything else'],
+      },
+    };
+    const rows: PlaceRow[] = [
+      [-122.42, 37.76, 0, 'Cafe', 'Cafe', '1 A St', null, null],
+      [-122.41, 37.77, 1, 'Shop', null, null, null, null],
+      [-122.4, 37.75, 0, 'Bar', null, null, null, null],
+    ];
+    const placeLayerIds = ['places-clusters', 'places-cluster-count', 'places-dots', 'places-selected'];
+    const buildingLayerIds = ['coverage-outline', 'buildings-fill', 'buildings-hover', 'buildings-outline-casing', 'buildings-outline'];
+    const placesProp = (overrides: Partial<NonNullable<Props['places']>> = {}) => ({ rows, group: null, visible: true, ...overrides });
+    /** A map with places, its style loaded. */
+    const loaded = (props: Partial<Props> = {}) => {
+      const onSelectPlace = vi.fn();
+      const view = renderMap({ meta: placesMeta, places: placesProp(), onSelectPlace, ...props });
+      view.map.emit('load');
+      return { ...view, onSelectPlace };
+    };
+    const addedIds = (map: ReturnType<typeof lastMap>) => map.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id);
+    /** A dot as the map reports it: the row index and group, and the point. */
+    const dot = (i: number, coordinates: [number, number] = [rows[i]![0], rows[i]![1]]) => ({
+      properties: { i, g: rows[i]![2] },
+      geometry: { type: 'Point', coordinates },
+    });
+    const cluster = (clusterId: number, coordinates: [number, number]) => ({
+      properties: { cluster: true, cluster_id: clusterId, point_count: 12, point_count_abbreviated: '12' },
+      geometry: { type: 'Point', coordinates },
+    });
+    const click = (map: ReturnType<typeof lastMap>) => map.emit('click', null, { point: { x: 10, y: 20 } });
+    /** Lets a promise the click started finish. */
+    const flush = () => act(async () => {});
+
+    describe('the source and the layers', () => {
+      it('adds a clustered GeoJSON source of every place, and the four layers, after the building layers', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        expect(map.addSource).toHaveBeenLastCalledWith('places', placesSourceSpec(placeFeatures(rows, null)));
+        expect(addedIds(map)).toEqual([...buildingLayerIds, ...placeLayerIds]);
+        expect(map.addSource).toHaveBeenCalledTimes(3);
+      });
+
+      it('puts them on top of the style, with no position, even though the building layers go before the first label', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.styleLayers = [
+          { id: 'background', type: 'background' },
+          { id: 'park-name', type: 'symbol' },
+          { id: 'street-name', type: 'symbol' },
+        ];
+        map.emit('load');
+        for (const [layer, beforeId] of map.addLayer.mock.calls) {
+          const id = (layer as { id: string }).id;
+          expect(beforeId, id).toBe(placeLayerIds.includes(id) ? undefined : 'park-name');
+        }
+        expect(map.styleLayers.map((layer) => layer.id as string).slice(-4)).toEqual(placeLayerIds);
+        expect(map.styleLayers.map((layer) => layer.id as string).slice(-6, -4)).toEqual(['park-name', 'street-name']);
+      });
+
+      it('adds the source before its layers, and the layers read it', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        const sourceOrder = map.addSource.mock.invocationCallOrder[2]!;
+        for (const id of placeLayerIds) {
+          expect(layerCall(map, id), id).toMatchObject({ source: 'places' });
+        }
+        expect(sourceOrder).toBeLessThan(map.addLayer.mock.invocationCallOrder[buildingLayerIds.length]!);
+      });
+
+      it('adds only the places of a group when it starts on one', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp({ group: 1 }) });
+        map.emit('load');
+        expect(map.addSource).toHaveBeenLastCalledWith('places', placesSourceSpec(placeFeatures(rows, 1)));
+      });
+
+      it('adds neither a source nor a layer when meta.places is absent, even if rows are given', () => {
+        const { map } = renderMap({ places: placesProp() });
+        map.emit('load');
+        expect(map.addSource).toHaveBeenCalledTimes(2);
+        expect(addedIds(map)).toEqual(buildingLayerIds);
+      });
+
+      it('adds neither when the rows are null, and adds nothing when they come and meta.places is absent', () => {
+        const withMeta = renderMap({ meta: placesMeta, places: placesProp({ rows: null }) });
+        withMeta.map.emit('load');
+        expect(withMeta.map.addSource).toHaveBeenCalledTimes(2);
+        expect(addedIds(withMeta.map)).toEqual(buildingLayerIds);
+
+        const without = renderMap({ places: placesProp({ rows: null }) });
+        without.map.emit('load');
+        without.update({ places: placesProp() });
+        expect(without.map.addSource).toHaveBeenCalledTimes(2);
+        expect(addedIds(without.map)).toEqual(buildingLayerIds);
+      });
+
+      it('adds them once the rows arrive after the style has loaded, and only once', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }) });
+        map.emit('load');
+        update({ places: placesProp() });
+        expect(map.addSource).toHaveBeenLastCalledWith('places', placesSourceSpec(placeFeatures(rows, null)));
+        expect(addedIds(map)).toEqual([...buildingLayerIds, ...placeLayerIds]);
+        update({ places: placesProp() });
+        update({ places: placesProp({ group: 0 }) });
+        expect(map.addSource).toHaveBeenCalledTimes(3);
+        expect(map.addLayer).toHaveBeenCalledTimes(buildingLayerIds.length + placeLayerIds.length);
+      });
+
+      it('adds them at load when the rows arrived before the style did', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }) });
+        update({ places: placesProp() });
+        expect(map.addSource).not.toHaveBeenCalled();
+        map.emit('load');
+        expect(addedIds(map)).toEqual([...buildingLayerIds, ...placeLayerIds]);
+      });
+
+      it('uses the group of the last render when the style loads after a group was chosen', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp() });
+        update({ places: placesProp({ group: 3 }) });
+        map.emit('load');
+        expect(map.addSource).toHaveBeenLastCalledWith('places', placesSourceSpec(placeFeatures(rows, 3)));
+      });
+
+      it('makes the places of a new map when the map is made again', () => {
+        const { update, map } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        update({ meta: { ...placesMeta, tiles: { ...placesMeta.tiles, file: 'other.pmtiles' } } });
+        const next = lastMap();
+        expect(next).not.toBe(map);
+        next.emit('load');
+        expect(addedIds(next)).toEqual([...buildingLayerIds, ...placeLayerIds]);
+      });
+
+      it('leaves the tile failure notice to the buildings: an error of the places source says nothing', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        act(() => map.emit('error', null, { error: new Error('x'), sourceId: 'places' }));
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
+    });
+
+    describe('the group', () => {
+      it('swaps the data of the source for the places of the new group, and adds no layer or source again', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        const layersBefore = map.addLayer.mock.calls.length;
+        update({ places: placesProp({ group: 0 }) });
+        const source = map.sources.places!;
+        expect(source.setData).toHaveBeenCalledTimes(1);
+        expect(source.setData).toHaveBeenLastCalledWith(placeFeatures(rows, 0));
+        expect(source.setData.mock.calls[0]?.[0].features.map((feature: { properties: { i: number } }) => feature.properties.i)).toEqual([0, 2]);
+        expect(map.addLayer).toHaveBeenCalledTimes(layersBefore);
+        expect(map.addSource).toHaveBeenCalledTimes(3);
+        expect(map.removeSource).not.toHaveBeenCalled();
+      });
+
+      it('swaps back to every place for All, and shows nothing for a group with no places, with no error', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ group: 1 }) });
+        map.emit('load');
+        update({ places: placesProp({ group: 2 }) });
+        expect(map.sources.places!.setData).toHaveBeenLastCalledWith(placeFeatures(rows, 2));
+        expect(placeFeatures(rows, 2).features).toEqual([]);
+        update({ places: placesProp({ group: null }) });
+        expect(map.sources.places!.setData).toHaveBeenLastCalledWith(placeFeatures(rows, null));
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
+
+      it('does not set the data again when something else changes', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        update({ year: 2018 });
+        update({ storefrontOnly: true });
+        update({ selection: selection('b1') });
+        update({ places: placesProp() });
+        expect(map.sources.places!.setData).not.toHaveBeenCalled();
+      });
+
+      it('never touches the places for a year or storefront change', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        update({ year: 2016 });
+        expect(map.setPaintProperty.mock.calls.every(([id]) => id === 'buildings-fill')).toBe(true);
+        expect(map.setFilter.mock.calls.every(([id]) => !String(id).startsWith('places'))).toBe(true);
+      });
+    });
+
+    describe('switching the places off', () => {
+      it('hides the four layers, and shows them again, without touching the data', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        expect(map.setLayoutProperty).not.toHaveBeenCalled();
+        update({ places: placesProp({ visible: false }) });
+        expect(map.setLayoutProperty.mock.calls).toEqual(placeLayerIds.map((id) => [id, 'visibility', 'none']));
+        map.setLayoutProperty.mockClear();
+        update({ places: placesProp({ visible: true }) });
+        expect(map.setLayoutProperty.mock.calls).toEqual(placeLayerIds.map((id) => [id, 'visibility', 'visible']));
+        expect(map.sources.places!.setData).not.toHaveBeenCalled();
+        expect(map.addSource).toHaveBeenCalledTimes(3);
+      });
+
+      it('adds the layers hidden when they start switched off', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp({ visible: false }) });
+        map.emit('load');
+        for (const id of placeLayerIds) expect(layerCall(map, id), id).toMatchObject({ layout: { visibility: 'none' } });
+      });
+
+      it('hides layers that arrive while the places are off, and shows them when switched on', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null, visible: false }) });
+        map.emit('load');
+        update({ places: placesProp({ visible: false }) });
+        for (const id of placeLayerIds) expect(layerCall(map, id), id).toMatchObject({ layout: { visibility: 'none' } });
+        update({ places: placesProp({ visible: true }) });
+        expect(map.setLayoutProperty).toHaveBeenLastCalledWith('places-selected', 'visibility', 'visible');
+      });
+
+      it('does not touch layers that do not exist: no layout change before the places are added', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }) });
+        map.emit('load');
+        update({ places: placesProp({ rows: null, visible: false }) });
+        expect(map.setLayoutProperty).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('the selected place', () => {
+      it('starts with the ring on no place', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        expect(layerCall(map, 'places-selected')).toMatchObject({ filter: selectedPlaceFilter(null) });
+      });
+
+      it('starts with the ring on the selected place when there is one', () => {
+        const { map } = renderMap({ meta: placesMeta, places: placesProp(), selectedPlace: { i: 2 } });
+        map.emit('load');
+        expect(layerCall(map, 'places-selected')).toMatchObject({ filter: selectedPlaceFilter(2) });
+      });
+
+      it('moves the ring to the place that is selected, and off it when it is cleared', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp() });
+        map.emit('load');
+        update({ selectedPlace: { i: 1 } });
+        expect(map.setFilter).toHaveBeenLastCalledWith('places-selected', selectedPlaceFilter(1));
+        update({ selectedPlace: { i: 2 } });
+        expect(map.setFilter).toHaveBeenLastCalledWith('places-selected', selectedPlaceFilter(2));
+        update({ selectedPlace: null });
+        expect(map.setFilter).toHaveBeenLastCalledWith('places-selected', selectedPlaceFilter(null));
+      });
+
+      it('keeps the ring on the same row when the group changes: the index is that of the whole list', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp(), selectedPlace: { i: 2 } });
+        map.emit('load');
+        map.setFilter.mockClear();
+        update({ places: placesProp({ group: 0 }) });
+        expect(map.setFilter).not.toHaveBeenCalled();
+      });
+
+      it('sets nothing on a map that has no places', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }) });
+        map.emit('load');
+        update({ selectedPlace: { i: 1 } });
+        expect(map.setFilter).not.toHaveBeenCalled();
+      });
+
+      it('rings a selected place whose layers are added later', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }), selectedPlace: { i: 1 } });
+        map.emit('load');
+        update({ places: placesProp() });
+        expect(layerCall(map, 'places-selected')).toMatchObject({ filter: selectedPlaceFilter(1) });
+      });
+    });
+
+    describe('click', () => {
+      it('reports the row index and the coordinates of the dot under the click, and nothing about a building', () => {
+        const { map, onSelect, onSelectPlace } = loaded();
+        map.placeResult = [dot(2)];
+        map.queryResult = [tileFeature('b1')];
+        click(map);
+        expect(onSelectPlace).toHaveBeenCalledTimes(1);
+        expect(onSelectPlace).toHaveBeenCalledWith({ i: 2, cx: -122.4, cy: 37.75 });
+        expect(onSelect).not.toHaveBeenCalled();
+      });
+
+      it('asks for the places layers first, the dots and then the clusters, and asks for no building once a dot is found', () => {
+        const { map } = loaded();
+        map.placeResult = [dot(0)];
+        click(map);
+        expect(map.queryRenderedFeatures).toHaveBeenCalledTimes(1);
+        expect(map.queryRenderedFeatures).toHaveBeenCalledWith({ x: 10, y: 20 }, { layers: ['places-dots', 'places-clusters'] });
+      });
+
+      it('asks for the building fill second when there is no place under the click', () => {
+        const { map, onSelect } = loaded();
+        map.placeResult = [];
+        map.queryResult = [tileFeature('b1', -122.4095, 37.7605, 'mission')];
+        click(map);
+        expect(map.queryRenderedFeatures.mock.calls.map(([, options]) => (options as { layers: string[] }).layers)).toEqual([
+          ['places-dots', 'places-clusters'],
+          ['buildings-fill'],
+        ]);
+        expect(onSelect).toHaveBeenCalledWith({ id: 'b1', nb: 'mission', cx: -122.4095, cy: 37.7605 });
+      });
+
+      it('takes the coordinates from the row, not from the rounded geometry of the rendered tile', () => {
+        const { map, onSelectPlace } = loaded();
+        map.placeResult = [dot(1, [-122.410001, 37.770001])];
+        click(map);
+        expect(onSelectPlace).toHaveBeenCalledWith({ i: 1, cx: -122.41, cy: 37.77 });
+      });
+
+      it('takes the first dot when several are under the click', () => {
+        const { map, onSelectPlace } = loaded();
+        map.placeResult = [dot(1), dot(0)];
+        click(map);
+        expect(onSelectPlace).toHaveBeenCalledWith(expect.objectContaining({ i: 1 }));
+      });
+
+      it('closes the place when the click lands on a building: it reports the building and no place', () => {
+        const { map, onSelect, onSelectPlace } = loaded({ selectedPlace: { i: 1 } });
+        map.queryResult = [tileFeature('b1')];
+        click(map);
+        expect(onSelect).toHaveBeenCalledWith({ id: 'b1', nb: 'mission', cx: -122.4095, cy: 37.7605 });
+        expect(onSelectPlace).toHaveBeenCalledWith(null);
+      });
+
+      it('reports no building and no place when the click lands on empty ground', () => {
+        const { map, onSelect, onSelectPlace } = loaded({ selectedPlace: { i: 1 } });
+        click(map);
+        expect(onSelect).toHaveBeenCalledWith(null);
+        expect(onSelectPlace).toHaveBeenCalledWith(null);
+      });
+
+      it('ignores a dot whose row index is not a row, or that carries no index, and goes on to the buildings', () => {
+        const { map, onSelect, onSelectPlace } = loaded();
+        map.placeResult = [{ properties: { i: 99, g: 0 }, geometry: { type: 'Point', coordinates: [0, 0] } }, { properties: { g: 0 } }, { properties: {} }];
+        map.queryResult = [tileFeature('b1')];
+        click(map);
+        expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'b1' }));
+        expect(onSelectPlace).toHaveBeenCalledWith(null);
+      });
+
+      it('does not move the camera by itself for a dot: it only reports', () => {
+        const { map } = loaded();
+        map.placeResult = [dot(0)];
+        click(map);
+        expect(map.easeTo).not.toHaveBeenCalled();
+      });
+
+      describe('on a cluster', () => {
+        it('zooms in to where the cluster falls apart, centered on it, and selects nothing', async () => {
+          const { map, onSelect, onSelectPlace } = loaded();
+          map.expansionZoom = 16.5;
+          map.placeResult = [cluster(42, [-122.41, 37.76])];
+          map.queryResult = [tileFeature('b1')];
+          click(map);
+          expect(map.sources.places!.getClusterExpansionZoom).toHaveBeenCalledWith(42);
+          await flush();
+          expect(map.easeTo).toHaveBeenCalledTimes(1);
+          expect(map.easeTo).toHaveBeenCalledWith({ center: [-122.41, 37.76], zoom: 16.5 });
+          expect(onSelect).not.toHaveBeenCalled();
+          expect(onSelectPlace).not.toHaveBeenCalled();
+          expect(map.queryRenderedFeatures).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not move before the cluster has said where to zoom', () => {
+          const { map } = loaded();
+          map.placeResult = [cluster(42, [-122.41, 37.76])];
+          click(map);
+          expect(map.easeTo).not.toHaveBeenCalled();
+        });
+
+        it('stays quiet when the cluster cannot say where to zoom', async () => {
+          const { map, onSelect, onSelectPlace } = loaded();
+          map.placeResult = [cluster(42, [-122.41, 37.76])];
+          map.sources.places!.getClusterExpansionZoom.mockReturnValueOnce(Promise.reject(new Error('gone')));
+          click(map);
+          await flush();
+          expect(map.easeTo).not.toHaveBeenCalled();
+          expect(onSelect).not.toHaveBeenCalled();
+          expect(onSelectPlace).not.toHaveBeenCalled();
+        });
+
+        it('does not move a map that was removed while the cluster was answering', async () => {
+          const { map, unmount } = loaded();
+          map.placeResult = [cluster(42, [-122.41, 37.76])];
+          click(map);
+          unmount();
+          await flush();
+          expect(map.easeTo).not.toHaveBeenCalled();
+        });
+
+        it('takes a cluster that is above a dot first, as the layers are ordered', () => {
+          const { map, onSelectPlace } = loaded();
+          map.placeResult = [cluster(7, [-122.4, 37.7]), dot(0)];
+          click(map);
+          expect(onSelectPlace).not.toHaveBeenCalled();
+          expect(map.sources.places!.getClusterExpansionZoom).toHaveBeenCalledWith(7);
+        });
+
+        it('ignores a cluster with no id', () => {
+          const { map, onSelect } = loaded();
+          map.placeResult = [{ properties: { cluster: true, point_count: 3 }, geometry: { type: 'Point', coordinates: [-122.4, 37.7] } }];
+          map.queryResult = [tileFeature('b1')];
+          click(map);
+          expect(map.sources.places!.getClusterExpansionZoom).not.toHaveBeenCalled();
+          expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'b1' }));
+        });
+      });
+
+      describe('when there are no places to hit', () => {
+        it('asks for the buildings only when meta.places is absent', () => {
+          const { map, onSelect } = renderMap({ places: placesProp() });
+          map.emit('load');
+          map.placeResult = [dot(0)];
+          map.queryResult = [tileFeature('b1')];
+          click(map);
+          expect(map.queryRenderedFeatures.mock.calls.map(([, options]) => (options as { layers: string[] }).layers)).toEqual([['buildings-fill']]);
+          expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'b1' }));
+        });
+
+        it('asks for the buildings only while the rows have not arrived: asking for a layer that is not there finds nothing at all', () => {
+          const { map, onSelect } = renderMap({ meta: placesMeta, places: placesProp({ rows: null }), onSelectPlace: vi.fn() });
+          map.emit('load');
+          map.queryResult = [tileFeature('b1')];
+          click(map);
+          expect(map.queryRenderedFeatures.mock.calls.map(([, options]) => (options as { layers: string[] }).layers)).toEqual([['buildings-fill']]);
+          expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'b1' }));
+        });
+
+        it('asks for the buildings only while the places are switched off, and selects the building under a hidden dot', () => {
+          const { map, onSelect, onSelectPlace } = loaded({ places: placesProp({ visible: false }) });
+          map.placeResult = [dot(0)];
+          map.queryResult = [tileFeature('b1')];
+          click(map);
+          expect(map.queryRenderedFeatures.mock.calls.map(([, options]) => (options as { layers: string[] }).layers)).toEqual([['buildings-fill']]);
+          expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'b1' }));
+          expect(onSelectPlace).toHaveBeenCalledWith(null);
+        });
+
+        it('finds dots again when the places are switched back on', () => {
+          const { map, update, onSelectPlace } = loaded({ places: placesProp({ visible: false }) });
+          update({ places: placesProp({ visible: true }) });
+          map.placeResult = [dot(0)];
+          click(map);
+          expect(onSelectPlace).toHaveBeenCalledWith(expect.objectContaining({ i: 0 }));
+        });
+
+        it('does nothing before the style has loaded', () => {
+          const onSelectPlace = vi.fn();
+          const { map, onSelect } = renderMap({ meta: placesMeta, places: placesProp(), onSelectPlace });
+          map.placeResult = [dot(0)];
+          click(map);
+          expect(onSelect).not.toHaveBeenCalled();
+          expect(onSelectPlace).not.toHaveBeenCalled();
+          expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
+        });
+
+        it('works with no onSelectPlace given: a click on a dot is just ignored', () => {
+          const { map, onSelect } = renderMap({ meta: placesMeta, places: placesProp() });
+          map.emit('load');
+          map.placeResult = [dot(0)];
+          expect(() => click(map)).not.toThrow();
+          expect(onSelect).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    describe('the cursor', () => {
+      it.each([['places-dots'], ['places-clusters']])('is a pointer over %s, and back to the default after it', (layer) => {
+        const { map } = loaded();
+        map.emit('mouseenter', layer);
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.emit('mouseleave', layer);
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('stays a pointer over the building under a dot after the pointer leaves the dot, until it leaves the building', () => {
+        const { map } = loaded();
+        map.emit('mouseenter', 'buildings-fill');
+        map.emit('mouseenter', 'places-dots');
+        map.emit('mouseleave', 'places-dots');
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.emit('mouseleave', 'buildings-fill');
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('stays a pointer over the dot after the pointer leaves the building it lies on', () => {
+        const { map } = loaded();
+        map.emit('mouseenter', 'buildings-fill');
+        map.emit('mouseenter', 'places-dots');
+        map.emit('mouseleave', 'buildings-fill');
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.emit('mouseleave', 'places-dots');
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('still follows the buildings alone when the camera moves under a still pointer', () => {
+        const { map } = loaded();
+        map.emit('mousemove', 'buildings-fill', { point: { x: 5, y: 6 }, features: [{ properties: { id: 'b1' } }] });
+        map.queryResult = [{ properties: { id: 'b1' } }];
+        map.emit('moveend');
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.queryResult = [];
+        map.emit('moveend');
+        expect(map.canvas.style.cursor).toBe('');
+      });
+    });
   });
 
   it('removes the map when unmounted', () => {

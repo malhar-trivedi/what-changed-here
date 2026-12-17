@@ -8,6 +8,17 @@ export type Bbox = [west: number, south: number, east: number, north: number];
 /** The vector tile file the map streams, and the layer, zooms and name the buildings have in it. */
 export type TilesInfo = { file: string; layer: string; minzoom: number; maxzoom: number };
 
+/** The places file of a bundle (M4b). A bundle without it has no places layer. */
+export type PlacesInfo = {
+  /** File name under the data folder: `places.json`. */
+  file: string;
+  count: number;
+  /** Overture's confidence a place needed to be kept. */
+  min_confidence: number;
+  /** The names of the five groups, in the order of a row's `group`. */
+  groups: string[];
+};
+
 export type Meta = {
   /** `mission` or `san-francisco`. */
   area: string;
@@ -21,6 +32,8 @@ export type Meta = {
   bbox: Bbox;
   tiles: TilesInfo;
   neighborhood_count: number;
+  /** Present when the bundle has `places.json`; absent in a bundle from before M4b. */
+  places?: PlacesInfo;
 };
 
 /** Tenant counts of one neighborhood in one year, over every tenant and over storefront tenants only. */

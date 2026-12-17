@@ -1,0 +1,96 @@
+import type { Feature, FeatureCollection, Point } from 'geojson';
+
+// The Overture places of places.json (docs/bundle-contract.md, "places.json"): rows, their groups and the text
+// the details card shows for them.
+
+/** The five groups of the contract, in order: a row's `group` is the index of its entry. The colors are fixed by the plan. */
+export const PLACE_GROUPS: readonly { id: 0 | 1 | 2 | 3 | 4; label: string; color: string }[] = [
+  { id: 0, label: 'Food & Drink', color: '#EE6C2B' },
+  { id: 1, label: 'Shopping', color: '#2F7BE0' },
+  { id: 2, label: 'Arts & Sights', color: '#6A4FD4' },
+  { id: 3, label: 'Parks & Recreation', color: '#1FA971' },
+  { id: 4, label: 'Everything else', color: '#6E8388' },
+];
+
+/** One row of places.json. A row's index in the file is the place's identity in the app. */
+export type PlaceRow = [
+  lon: number,
+  lat: number,
+  group: number,
+  name: string,
+  category: string | null,
+  address: string | null,
+  phone: string | null,
+  website: string | null,
+];
+
+/** What the map reports for a place: its row index and where it is, enough to open its card. */
+export type PlaceSelection = { i: number; cx: number; cy: number };
+
+/** What a point of the places source carries: the row index `i` and the group `g`. The card text stays in the row. */
+export type PlaceProperties = { i: number; g: number };
+
+/** One point per row, or only the rows of `group` (null keeps all). `i` is the index in `rows`, filtered or not. */
+export function placeFeatures(
+  rows: readonly PlaceRow[],
+  group: number | null,
+): FeatureCollection<Point, PlaceProperties> {
+  const features: Feature<Point, PlaceProperties>[] = [];
+  rows.forEach(([lon, lat, g], i) => {
+    if (group === null || g === group) {
+      features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: { i, g } });
+    }
+  });
+  return { type: 'FeatureCollection', features };
+}
+
+/** `+14156247559` as `(415) 624-7559`. Any other text, such as a number outside the US, comes back as it is. */
+export function formatPhone(raw: string): string {
+  const match = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(raw);
+  return match ? `(${match[1]}) ${match[2]}-${match[3]}` : raw;
+}
+
+/** `tel:` with the leading `+` and the digits of the number, and nothing else; null when it has no digit. */
+export function phoneHref(raw: string): string | null {
+  const digits = raw.replace(/\D/g, '');
+  if (digits === '') return null;
+  return `tel:${raw.trim().startsWith('+') ? '+' : ''}${digits}`;
+}
+
+/** A scheme such as `https:` or `javascript:`; `x.com:8080/a` is an address with a port, not a scheme. */
+const SCHEME = /^[a-z][a-z0-9+.-]*:(?!\d+(?:[/?#]|$))/i;
+
+/** A host with at least two labels, so that plain text such as `none` or `N/A` is not taken for an address. */
+const DOTTED_HOST = /^[^.\s]+(?:\.[^.\s]+)+$/;
+
+/** The web address a website field holds, or null when it holds anything else. */
+function parseWebsite(raw: string): URL | null {
+  const text = raw.trim();
+  if (text === '') return null;
+  let url: URL;
+  try {
+    url = new URL(SCHEME.test(text) ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  // `https://google.com@evil.example` goes to evil.example, which the text does not say.
+  if (url.username !== '' || url.password !== '') return null;
+  if (!DOTTED_HOST.test(url.hostname.replace(/\.$/, ''))) return null;
+  return url;
+}
+
+/**
+ * The link for a website field: an `http:` or `https:` address, with `https://` added when it has no scheme. Null for
+ * any other scheme (`javascript:`, `data:`, `ftp:`), for text that is not an address, and for an empty value. The
+ * address comes back as the URL parser writes it, so what was checked is what the link holds.
+ */
+export function websiteHref(raw: string): string | null {
+  return parseWebsite(raw)?.href ?? null;
+}
+
+/** The host of a website without a leading `www.`, to show as the link text; the text itself when it is not an address. */
+export function websiteLabel(raw: string): string {
+  const url = parseWebsite(raw);
+  return url ? url.host.replace(/^www\./, '') : raw.trim();
+}
