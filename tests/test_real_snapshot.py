@@ -8,6 +8,7 @@ import pytest
 
 import bundle
 import join
+import places
 from areas import get_area
 from helpers import AS_OF, MISSION, OVERTURE_RELEASE, read_bundle
 
@@ -15,6 +16,7 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 SNAPSHOT_FILES = ["registry.csv", "mission_buildings.parquet", "mission_places.parquet"]
 MISSING = [name for name in SNAPSHOT_FILES if not (DATA_DIR / name).exists()]
 ADDRESSES = DATA_DIR / "mission_addresses.parquet"
+SF_PLACES = get_area("san-francisco").data_file(DATA_DIR, "places")
 
 pytestmark = pytest.mark.skipif(
     bool(MISSING), reason=f"real snapshot not available: {MISSING} missing from {DATA_DIR}"
@@ -26,7 +28,7 @@ def real(tmp_path_factory):
     work = tmp_path_factory.mktemp("real")
     join.run(DATA_DIR, work / "work.duckdb", AS_OF, MISSION)
     bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE, ADDRESSES,
-                 area=MISSION)
+                 area=MISSION, places=MISSION.data_file(DATA_DIR, "places"))
     return read_bundle(work / "bundle")
 
 
@@ -47,7 +49,8 @@ def real_city(tmp_path_factory):
             shutil.copy(MISSION.data_file(DATA_DIR, theme), area.data_file(data, theme))
     join.run(data, work / "work.duckdb", AS_OF, area)
     bundle.build(work / "work.duckdb", work / "bundle", AS_OF, OVERTURE_RELEASE,
-                 area.data_file(data, "addresses"), area=area)
+                 area.data_file(data, "addresses"), area=area,
+                 places=area.data_file(data, "places"))
     return read_bundle(work / "bundle")
 
 
@@ -357,3 +360,54 @@ def test_rows_inside_their_building_are_confirmed_more_often_than_nearest_matche
     inside, nearest = confirmed_share("building_inside"), confirmed_share("building_nearest_15m")
     # measured: 91.3% and 30.9%
     assert inside > 0.85 and 0.2 < nearest < 0.4, (inside, nearest)
+
+
+# ---- places.json -------------------------------------------------------------------------------
+
+GROUPS = ["Food & Drink", "Shopping", "Arts & Sights", "Parks & Recreation", "Everything else"]
+
+
+def group_counts(rows):
+    return [sum(row[2] == group for row in rows) for group in range(len(GROUPS))]
+
+
+def test_the_mission_places_json_and_its_meta_entry(real):
+    rows = real["places"]
+    # measured: 4,226 of the 5,995 Mission places are open with confidence at least 0.6
+    assert real["meta"]["places"] == {"file": "places.json", "count": 4226,
+                                      "min_confidence": 0.6, "groups": GROUPS}
+    assert len(rows) == 4226
+    assert group_counts(rows) == [754, 582, 208, 158, 2524]
+
+
+def test_every_mission_place_row_has_the_eight_fields_of_the_contract(real):
+    for row in real["places"]:
+        assert len(row) == 8
+        lon, lat, group, name, category, address, phone, website = row
+        assert -123 < lon < -122 and 37 < lat < 38
+        assert group in range(5) and name and name == name.strip()
+        assert category is None or (category and category == category.strip() and "_" not in category)
+        assert address is None or (address and address == address.strip())
+        assert phone is None or phone.startswith("+")
+        assert website is None or (website and website == website.strip())
+
+
+def test_the_mission_place_rows_are_sorted_by_group_name_lon_lat(real):
+    rows = real["places"]
+    keys = [(r[2], r[3].lower(), r[0], r[1]) for r in rows]
+    assert keys == sorted(keys)
+
+
+needs_city_places = pytest.mark.skipif(
+    not SF_PLACES.exists(), reason=f"Overture city places file not available: {SF_PLACES} missing")
+
+
+@needs_city_places
+def test_the_city_places_give_53211_rows_with_the_measured_group_counts():
+    rows = places.place_rows(SF_PLACES)
+    assert len(rows) == 53211                    # the Overture release 2026-11-18.0
+    assert group_counts(rows) == [7033, 4848, 1981, 1597, 37752]
+    # measured: 42,319 with a phone, 43,372 with a website (729 empty website strings are null)
+    assert sum(row[6] is not None for row in rows) == 42319
+    assert sum(row[7] is not None for row in rows) == 43372
+    assert 7_500_000 < len(bundle.to_json(rows).encode("utf-8")) < 8_000_000   # about 7.8 MB raw
