@@ -152,10 +152,6 @@ export function MapView({
 
     map.on('load', () => {
       if (disposed) return;
-      // MapLibre opens a compact credit when the basemap's credit arrives, and folds it at the first drag. Open, its
-      // text is 350 px wide and would run under the place chips, so it is folded now into its (i) button, as it is
-      // after a drag; one click on the button opens it.
-      attribution._updateCompactMinimize();
       const { year: currentYear, storefrontOnly: currentStorefrontOnly, selection: current } = latest.current;
       const currentId = current?.id ?? null;
       const basemapLayers = map.getStyle()?.layers ?? [];
@@ -188,6 +184,15 @@ export function MapView({
       // A building or a place picked while the style was still loading has had no flight yet.
       if (current) flyTo(map, current);
       else if (currentPlace) flyTo(map, currentPlace);
+      // MapLibre opens a compact credit when the basemap's credit arrives, and folds it at the first drag. Open, its
+      // text is 350 px wide and would run under the place chips, so it is folded now into its (i) button, as it is
+      // after a drag; one click on the button opens it. The method is a private name of MapLibre, and `fire` has no
+      // try/catch, so this goes last and a version that lacks it, or where it throws, costs only the fold.
+      try {
+        attribution._updateCompactMinimize?.();
+      } catch {
+        // The credit stays open.
+      }
     });
 
     // A failed buildings source (a missing or unreadable pmtiles file) leaves a basemap with nothing on it, so it is
@@ -255,8 +260,6 @@ export function MapView({
       hoveredId = id;
       map.setFilter(HOVER_LAYER_ID, idFilter(id));
     };
-    // How many of the two places layers have the pointer over them, as their enter and leave events say.
-    let placesUnderPointer = 0;
     if (canHover()) {
       map.on('mousemove', FILL_LAYER_ID, (event) => {
         pointer = event.point;
@@ -267,7 +270,6 @@ export function MapView({
         const id = pickBuildingId(map.queryRenderedFeatures(pointer, { layers: [FILL_LAYER_ID] }));
         // A cluster click that zooms the dot away from under a still pointer fires no leave event either.
         overPlace = placeHitAt(pointer) !== null;
-        placesUnderPointer = overPlace ? Math.max(placesUnderPointer, 1) : 0;
         overBuilding = id !== null;
         setHovered(overPlace ? null : id);
         syncCursor();
@@ -292,14 +294,14 @@ export function MapView({
         });
       }
       map.on('mouseenter', layerId, () => {
-        placesUnderPointer += 1;
         overPlace = true;
         syncCursor();
         setHovered(null);
       });
-      map.on('mouseleave', layerId, () => {
-        placesUnderPointer = Math.max(0, placesUnderPointer - 1);
-        overPlace = placesUnderPointer > 0;
+      // MapLibre fires a layer's enter and leave from a flag of its own, set at mouse moves, so they do not pair up with
+      // what `moveend` finds. A leave from one of the two layers must not clear the other: ask what is still there.
+      map.on('mouseleave', layerId, (event) => {
+        overPlace = placeHitAt(event.point) !== null;
         // Over no building either, nothing is left under the pointer to look at after a camera move.
         if (!overPlace && !overBuilding) pointer = null;
         syncCursor();

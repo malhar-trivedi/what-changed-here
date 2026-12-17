@@ -173,6 +173,46 @@ describe('MapView', () => {
       expect(controlOf(map)._updateCompactMinimize).toHaveBeenCalledTimes(1);
     });
 
+    // `_updateCompactMinimize` is a private name of MapLibre: a version without it, or one where it throws, must cost
+    // only the fold. `fire` has no try/catch, so an error in the load handler would skip the rest of it: no layers, a
+    // map that is never ready, and clicks that do nothing.
+    it('leaves the rest of the load handler alone when the control has no such method', () => {
+      const { map, onSelect } = renderMap();
+      delete (controlOf(map) as { _updateCompactMinimize?: unknown })._updateCompactMinimize;
+      expect(() => map.emit('load')).not.toThrow();
+      expect(map.addLayer.mock.calls.map(([layer]) => (layer as { id: string }).id)).toEqual([
+        'coverage-outline',
+        'buildings-fill',
+        'buildings-hover',
+        'buildings-outline-casing',
+        'buildings-outline',
+      ]);
+      map.queryResult = [tileFeature('b1')];
+      map.emit('click', null, { point: { x: 10, y: 20 } });
+      expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'b1' }));
+    });
+
+    it('leaves the rest of the load handler alone when the method throws', () => {
+      const { map, onSelect } = renderMap({ selection: selection('b1', -122.41, 37.76) });
+      controlOf(map)._updateCompactMinimize.mockImplementation(() => {
+        throw new TypeError('x is not a function');
+      });
+      expect(() => map.emit('load')).not.toThrow();
+      expect(map.addLayer).toHaveBeenCalledTimes(5);
+      expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: [-122.41, 37.76] }));
+      map.queryResult = [tileFeature('b2')];
+      map.emit('click', null, { point: { x: 10, y: 20 } });
+      expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'b2' }));
+    });
+
+    it('is folded last, after the layers are added and the camera has gone to a waiting selection', () => {
+      const { map } = renderMap({ selection: selection('b1') });
+      map.emit('load');
+      const fold = controlOf(map)._updateCompactMinimize.mock.invocationCallOrder[0]!;
+      expect(fold).toBeGreaterThan(Math.max(...map.addLayer.mock.invocationCallOrder));
+      expect(fold).toBeGreaterThan(Math.max(...map.easeTo.mock.invocationCallOrder));
+    });
+
     it('is folded only at the first load: a credit the user opened later stays open', () => {
       const { map } = renderMap();
       map.emit('load');
@@ -1433,7 +1473,9 @@ describe('MapView', () => {
         const { map } = loaded();
         map.emit('mouseenter', 'places-dots');
         map.emit('mouseenter', 'places-clusters');
-        map.emit('mouseleave', 'places-dots');
+        // Leaving the dot: the query at the leave point still finds the cluster.
+        map.placeResult = [cluster(7, [-122.41, 37.77])];
+        map.emit('mouseleave', 'places-dots', { point: { x: 5, y: 6 } });
         hoverBuilding(map, 'b1');
         expect(hoverCalls(map).map(([, filter]) => filter)).not.toContainEqual(idFilter('b1'));
       });
@@ -1481,7 +1523,8 @@ describe('MapView', () => {
         map.placeResult = [dot(1)];
         map.emit('moveend');
         expect(map.canvas.style.cursor).toBe('pointer');
-        map.emit('mouseleave', 'places-dots');
+        map.placeResult = [];
+        map.emit('mouseleave', 'places-dots', { point: { x: 5, y: 6 } });
         expect(map.canvas.style.cursor).toBe('');
       });
 
@@ -1492,6 +1535,55 @@ describe('MapView', () => {
         map.placeResult = [dot(1)];
         map.emit('moveend');
         expect(map.canvas.style.cursor).toBe('pointer');
+      });
+
+      // MapLibre fires a layer's mouseenter and mouseleave from its own flag, set only at a mouse move. A dot that slides
+      // under a resting pointer (a wheel zoom) is found by `moveend` first, and its enter comes at the next nudge.
+      it('is not over a place after a dot that slid under the pointer is entered and then left', () => {
+        const { map } = loaded();
+        const point = { x: 5, y: 6 };
+        map.emit('mousemove', 'buildings-fill', { point, features: [{ properties: { id: 'b1' } }] });
+        map.emit('mouseenter', 'buildings-fill');
+        map.queryResult = [{ properties: { id: 'b1' } }];
+        map.placeResult = [dot(1)];
+        map.emit('moveend');
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.emit('mouseenter', 'places-dots', { point });
+        // The pointer leaves the dot and the building for bare ground.
+        map.queryResult = [];
+        map.placeResult = [];
+        map.emit('mouseleave', 'buildings-fill', { point });
+        map.emit('mouseleave', 'places-dots', { point });
+        expect(map.canvas.style.cursor).toBe('');
+        // The building outline is not held off any more: the next building under the pointer is outlined.
+        map.emit('mousemove', 'buildings-fill', { point: { x: 9, y: 9 }, features: [{ properties: { id: 'b2' } }] });
+        expect(map.setFilter).toHaveBeenLastCalledWith('buildings-hover', idFilter('b2'));
+      });
+
+      it('asks the places layers at the leave point, and stays over a place that is still there', () => {
+        const { map } = loaded();
+        const point = { x: 5, y: 6 };
+        map.emit('mouseenter', 'places-dots', { point });
+        map.emit('mouseenter', 'places-clusters', { point });
+        map.queryRenderedFeatures.mockClear();
+        map.placeResult = [cluster(7, [-122.41, 37.77])];
+        map.emit('mouseleave', 'places-dots', { point });
+        expect(map.queryRenderedFeatures).toHaveBeenCalledWith(point, { layers: ['places-dots', 'places-clusters'] });
+        expect(map.canvas.style.cursor).toBe('pointer');
+        map.placeResult = [];
+        map.emit('mouseleave', 'places-clusters', { point });
+        expect(map.canvas.style.cursor).toBe('');
+      });
+
+      it('is not over a place after leaving while the places are switched off: the layers are not asked', () => {
+        const { map, update } = loaded();
+        map.emit('mouseenter', 'places-dots', { point: { x: 5, y: 6 } });
+        update({ places: placesProp({ visible: false }) });
+        map.queryRenderedFeatures.mockClear();
+        map.placeResult = [dot(1)];
+        map.emit('mouseleave', 'places-dots', { point: { x: 5, y: 6 } });
+        expect(map.queryRenderedFeatures).not.toHaveBeenCalled();
+        expect(map.canvas.style.cursor).toBe('');
       });
 
       it('does not count the layer events of a place that has gone: a later enter and leave is a plain pair', () => {
