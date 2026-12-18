@@ -282,3 +282,11 @@ def test_requirements_pin_duckdb_and_the_overturemaps_client_exactly():
             f"{line!r} is not an exact pin")
         pins[name.strip().lower()] = version
     assert {"duckdb", "overturemaps"} <= set(pins)
+
+
+def test_requirements_pin_pytest_because_make_test_needs_it_after_a_clean_pip_install():
+    """The README's rebuild steps end with `make test`; a fresh venv from requirements.txt must be able to run it."""
+    lines = [line.split("#")[0].strip()
+             for line in (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()]
+    names = {line.partition("==")[0].strip().lower() for line in lines if line}
+    assert "pytest" in names
