@@ -475,3 +475,101 @@ describe('place chips and the place card', () => {
     expect(phone).not.toMatch(/place-/);
   });
 });
+
+describe('credits', () => {
+  // The credits chip (bottom right) and its card open upward from it. CSS cannot be laid out in jsdom, so this pins the
+  // numbers the placement was worked out with (the chip must stay right of the slider panel at 1100 px wide, and clear of
+  // everything else), and how it looks is checked in a browser.
+  const blocksOf = (query: string): string =>
+    [...css.matchAll(new RegExp(`@media \\(${query}\\) \\{([\\s\\S]*?)\\n\\}`, 'g'))].map((match) => match[1] ?? '').join('\n');
+  const phone = blocksOf('max-width: 639px');
+  /** The declarations of the first rule in the stylesheet whose selector is exactly `selector`. */
+  const declarations = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/, /g, ',\\s*');
+    return new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+  };
+  const px = (rule: string, property: string): number => Number(new RegExp(`(?:^|[\\s;])${property}:\\s*(\\d+)px`).exec(rule)?.[1]);
+  const credits = declarations('.credits');
+  const chip = declarations('.credits-chip');
+  const card = declarations('.credits-card');
+  const rules = ['.credits', '.credits-chip', '.credits-line', '.credits-link', '.credits-toggle', '.credits-card', '.credits-download', '.credits-note'];
+
+  it('is fixed at the bottom right corner of the screen, 8 px from both edges', () => {
+    expect(credits).toMatch(/position:\s*fixed/);
+    expect(px(credits, 'right')).toBe(8);
+    expect(px(credits, 'bottom')).toBe(8);
+  });
+
+  it('opens its card upward from the chip, the card above it at the right edge', () => {
+    expect(credits).toMatch(/display:\s*flex/);
+    expect(credits).toMatch(/flex-direction:\s*column-reverse/);
+    expect(credits).toMatch(/align-items:\s*flex-end/);
+  });
+
+  it('stacks over the building panel and the place card (inside the bottom stack, z-index 2), so the open card reads on top of them', () => {
+    const level = (rule: string) => Number(/z-index:\s*(\d+)/.exec(rule)?.[1]);
+    expect(level(declarations('.bottom-stack'))).toBe(2);
+    expect(level(credits)).toBeGreaterThan(level(declarations('.bottom-stack')));
+  });
+
+  it('keeps the chip right of the slider panel from 1100 px wide: its widest ends one gap from the panel', () => {
+    // The panel is `min(560px, ...)` wide and centered, so it ends 280 px right of the middle of the screen.
+    const panelHalf = Number(/min\((\d+)px/.exec(declarations('.bottom-stack'))?.[1]) / 2;
+    expect(panelHalf).toBe(280);
+    const widest = /max-width:\s*max\((\d+)px,\s*calc\(50vw - (\d+)px\)\)/.exec(chip);
+    expect(widest).not.toBeNull();
+    const offset = Number(widest?.[2]);
+    // At 1100 px: the left edge of the chip, 1100 - right - (50vw - offset) wide, is right of the panel's right edge.
+    const left = 1100 - px(credits, 'right') - (1100 / 2 - offset);
+    expect(left).toBeGreaterThanOrEqual(1100 / 2 + panelHalf + 8);
+  });
+
+  it('makes the card at most 360 px wide, the width of the panels, and no wider than the chip, so it stays right of the slider panel too', () => {
+    const widest = /max-width:\s*(max\([^;]*\));/.exec(chip)?.[1];
+    expect(widest).toBeDefined();
+    expect(card).toContain(`width: min(360px, ${widest})`);
+    expect(card).toMatch(/max-width:\s*calc\(100vw - \d+px\)/);
+  });
+
+  it('is a dark floating surface like the panels, from the shared rule, with their radius', () => {
+    const group = /(\.app-title,[^{]*)\{/.exec(css)?.[1] ?? '';
+    for (const selector of ['.credits-chip', '.credits-card']) {
+      expect(group).toContain(selector);
+      expect(declarations(selector)).not.toMatch(/background/);
+      expect(declarations(selector)).toMatch(/border-radius:\s*var\(--radius-panel\)/);
+    }
+  });
+
+  it('lets a card that is taller than the screen scroll instead of running off the top', () => {
+    expect(card).toMatch(/max-height:\s*calc\(100vh - \d+px\)/);
+    expect(card).toMatch(/overflow-y:\s*auto/);
+  });
+
+  it('makes the links and the button readable on the dark surface: the ink color, and the accent for the button', () => {
+    expect(declarations('.credits-link')).toMatch(/color:\s*inherit/);
+    expect(declarations('.credits-link')).toMatch(/text-decoration:\s*underline/);
+    expect(declarations('.credits-toggle')).toMatch(/color:\s*var\(--accent\)/);
+    expect(declarations('.credits-note')).toMatch(/color:\s*var\(--muted\)/);
+  });
+
+  it('keeps each source on one line, so a wrapped line never parts the © from its name', () => {
+    expect(declarations('.credits-link')).toMatch(/white-space:\s*nowrap/);
+  });
+
+  it('gives the button a hit area at least 24 px tall', () => {
+    expect(px(declarations('.credits-toggle'), 'min-height')).toBeGreaterThanOrEqual(24);
+  });
+
+  it('takes its colors from the theme tokens and has none of its own', () => {
+    for (const selector of rules) {
+      const rule = declarations(selector);
+      expect(rule, selector).not.toBe('');
+      expect(rule, selector).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    }
+  });
+
+  it('adds nothing to the phone blocks', () => {
+    expect(phone.length).toBeGreaterThan(0);
+    expect(phone).not.toMatch(/credits/);
+  });
+});

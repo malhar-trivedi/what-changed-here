@@ -1825,4 +1825,94 @@ describe('App', () => {
       expect(Array.from(column.children).map((child) => child.className)).toEqual(['address-search', 'neighborhood-picker']);
     });
   });
+
+  describe('credits', () => {
+    const LINE = '© Overture Maps Foundation · © OpenStreetMap contributors · DataSF';
+    const aboutButton = () => screen.getByRole('button', { name: 'About this data' });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('shows the credits line on the first screen, with no click and no building picked', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      const line = screen.getByRole('link', { name: '© Overture Maps Foundation' }).closest('p');
+      expect(line?.textContent).toBe(LINE);
+      expect(screen.getByRole('link', { name: '© OpenStreetMap contributors' })).toBeVisible();
+      expect(screen.getByRole('link', { name: 'DataSF' })).toBeVisible();
+      expect(aboutButton()).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByRole('region', { name: 'About this data' })).not.toBeInTheDocument();
+    });
+
+    it('is not on the loading screen or the error screen, only on the map', async () => {
+      stubData({ failures: { 'neighborhoods.json': Infinity } });
+      render(<App />);
+      expect(screen.queryByRole('link', { name: 'DataSF' })).not.toBeInTheDocument();
+      await screen.findByRole('alert');
+      expect(screen.queryByRole('link', { name: 'DataSF' })).not.toBeInTheDocument();
+    });
+
+    it('comes once, after the legend and outside the slider panel', async () => {
+      stubData();
+      const { container } = render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      expect(screen.getAllByRole('button', { name: 'About this data' })).toHaveLength(1);
+      const credits = aboutButton().closest('.credits');
+      if (!credits) throw new Error('no .credits container');
+      const legend = container.querySelector('.legend')!;
+      const bar = container.querySelector('.bottom-bar')!;
+      expect(legend.compareDocumentPosition(credits) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(bar).not.toContainElement(credits as HTMLElement);
+      expect(credits.parentElement).toBe(container.querySelector('.app'));
+    });
+
+    it('says the dates of the bundle in its card', async () => {
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.click(aboutButton());
+      const card = screen.getByRole('region', { name: 'About this data' });
+      expect(card).toHaveTextContent('Registered Business Locations (public domain), as of 2026-12-14.');
+      expect(card).toHaveTextContent('Overture Maps Foundation, release 2026-11-18.0.');
+    });
+
+    it('links the bridge file from under the base path of the site', async () => {
+      vi.stubEnv('BASE_URL', '/atlas/');
+      stubData();
+      render(<App />);
+      await screen.findByRole('slider', { name: 'Year' });
+      fireEvent.click(aboutButton());
+      const link = screen.getByRole('link', { name: 'Download the bridge file (CSV)' });
+      expect(link).toHaveAttribute('href', '/atlas/data/bridge.csv');
+      expect(link).toHaveAttribute('download');
+    });
+
+    it('closes before the building panel does on Escape: the first Escape shuts the card, the second the panel', async () => {
+      stubData();
+      render(<App />);
+      await pick('pick b1');
+      fireEvent.click(aboutButton());
+      expect(screen.getByRole('region', { name: 'About this data' })).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('region', { name: 'About this data' })).not.toBeInTheDocument();
+      expect(panelOf()).toBeInTheDocument();
+      expect(aboutButton()).toHaveFocus();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('complementary')).not.toBeInTheDocument();
+    });
+
+    it('does not shut the building panel when it closes on a press outside, and leaves a click on the map to the map', async () => {
+      stubData();
+      render(<App />);
+      await pick('pick b1');
+      fireEvent.click(aboutButton());
+      fireEvent.pointerDown(screen.getByText('pick b2'));
+      expect(screen.queryByRole('region', { name: 'About this data' })).not.toBeInTheDocument();
+      expect(panelOf()).toBeInTheDocument();
+      fireEvent.click(screen.getByText('pick b2'));
+      expect(screen.getByTestId('map')).toHaveAttribute('data-selected', 'b2');
+    });
+  });
 });
