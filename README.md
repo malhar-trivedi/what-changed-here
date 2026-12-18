@@ -36,7 +36,7 @@ I checked before building ([`results/results.md`](results/results.md)): on the M
 
 ## How it was built and checked
 
-Built with Claude Code, with a plan per milestone ([`docs/plan*.md`](docs)), a fresh implementer and a fresh reviewer for every task, a whole-branch review and a fix-and-re-review loop at the end of each milestone. Every behavior was written test-first (635 pipeline tests, 1,190 web tests, plus a contract check of the real bundle). The reviews and real-data checks found real problems the tests had missed: a failed tile file left a silently empty map; a call to a private MapLibre method that would have killed the whole map if it vanished; real phone numbers that were not in the format the contract assumed. What was decided and why, and what testing found, is in [`docs/STATUS.md`](docs/STATUS.md).
+Built with Claude Code, with a plan per milestone ([`docs/plan*.md`](docs)), a fresh implementer and a fresh reviewer for every task, a whole-branch review and a fix-and-re-review loop at the end of each milestone. Every behavior was written test-first (more than 600 pipeline tests and more than 1,200 web tests, plus a contract check of the real bundle). The reviews and real-data checks found real problems the tests had missed: a failed tile file left a silently empty map; a call to a private MapLibre method that would have killed the whole map if it vanished; real phone numbers that were not in the format the contract assumed. What was decided and why, and what testing found, is in [`docs/STATUS.md`](docs/STATUS.md).
 
 ## Run it
 
