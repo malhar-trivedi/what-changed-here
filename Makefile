@@ -8,12 +8,15 @@
 #   make tiles    turn build/bundle/buildings.geojsonl into build/bundle/buildings.pmtiles with
 #                 tippecanoe (run make bundle first; make bundle deletes a stale pmtiles file)
 #   make publish  copy the files the app serves (meta.json, neighborhoods.json, search.json,
-#                 places.json, buildings.pmtiles, timelines/) into PUBLISH_DIR (default
-#                 web/public/data), after deleting the old ones there; needs make bundle tiles
-#                 first. This replaces the data the app is running on, so point PUBLISH_DIR
+#                 places.json, buildings.pmtiles, bridge.csv, timelines/) into PUBLISH_DIR
+#                 (default web/public/data), after deleting the old ones there; needs make bundle
+#                 tiles first. This replaces the data the app is running on, so point PUBLISH_DIR
 #                 elsewhere to try it out. It refuses to put one area over another (the Mission
 #                 over the city, say), because the default AREA is the small one; make publish
 #                 ALLOW_AREA_CHANGE=1 overrides.
+#   make registry download the DataSF registry (Registered Business Locations, g8m3-pdis, about
+#                 150 MB) to data/registry.csv with curl (needs the network); it refuses when that
+#                 file exists, REGISTRY_FORCE=1 downloads it again, REGISTRY_URL changes the address
 #   make extract  download the Overture buildings, places and addresses of the area into data/
 #                 (needs the network; skips what data/ already holds for the release)
 #   make web      build the web app into web/dist and serve it at http://localhost:4173 until
@@ -24,10 +27,10 @@
 # AREA is mission (the default, the small dev and test area) or san-francisco (the whole city); its
 # input files are data/<prefix>_{buildings,places,addresses}.parquet (scripts/areas.py), and
 # data/registry.csv for every area:  make bundle AREA=san-francisco
-# What make does not install or fetch: the Python packages (pip install -r requirements.txt, which has
-# duckdb and the overturemaps client for make extract), tippecanoe, a system dependency for make tiles
-# (brew install tippecanoe), and data/registry.csv, which is downloaded by hand from DataSF (the
-# Registered Business Locations dataset, g8m3-pdis); make extract does not get it.
+# The input data: make registry fetches the registry, make extract the Overture files. What make
+# does not install: the Python packages (pip install -r requirements.txt, which has duckdb and the
+# overturemaps client for make extract) and tippecanoe, a system dependency for make tiles
+# (brew install tippecanoe).
 # PYTHON defaults to the project virtualenv, in this checkout or two levels up when run from a
 # worktree under .worktrees/; override it with `make bundle PYTHON=/path/to/python`.
 PYTHON ?= $(firstword $(wildcard .venv/bin/python ../../.venv/bin/python) python3)
@@ -40,8 +43,13 @@ TIPPECANOE ?= tippecanoe
 WEB_PORT ?= 4173
 # Set to 1 to let make publish replace the area in PUBLISH_DIR with another one.
 ALLOW_AREA_CHANGE ?=
-# What the app loads from PUBLISH_DIR besides the timelines/ directory.
-PUBLISHED_FILES = meta.json neighborhoods.json search.json places.json buildings.pmtiles
+# The DataSF export of the Registered Business Locations (a CSV), which make registry downloads.
+REGISTRY_URL ?= https://data.sfgov.org/api/views/g8m3-pdis/rows.csv?accessType=DOWNLOAD
+# Set to 1 to let make registry replace a data/registry.csv that is already there.
+REGISTRY_FORCE ?=
+# What the app loads from PUBLISH_DIR besides the timelines/ directory, and the bridge file the
+# credits link to.
+PUBLISHED_FILES = meta.json neighborhoods.json search.json places.json buildings.pmtiles bridge.csv
 # Files of the single-file layout that publish deletes from PUBLISH_DIR.
 OLD_PUBLISHED_FILES = buildings.geojson timelines.json
 # The file prefix of the area, from scripts/areas.py (expanded only where it is used).
@@ -52,7 +60,7 @@ META_AREA = $(PYTHON) -c 'import json, sys; print(json.load(open(sys.argv[1])).g
 # Nothing here declares prerequisites, so make -j bundle tiles publish would start them all at once.
 .NOTPARALLEL:
 
-.PHONY: bundle tiles publish extract web test
+.PHONY: bundle tiles publish registry extract web test
 
 bundle:
 	$(PYTHON) scripts/join.py --data-dir data --db build/work.duckdb --as-of $(AS_OF) --area $(AREA)
@@ -81,6 +89,15 @@ publish:
 	@for name in $(PUBLISHED_FILES) $(OLD_PUBLISHED_FILES); do rm -f "$(PUBLISH_DIR)/$$name"; done
 	@for name in $(PUBLISHED_FILES); do cp "$(BUNDLE_DIR)/$$name" "$(PUBLISH_DIR)/$$name"; done
 	cp -R "$(BUNDLE_DIR)/timelines" "$(PUBLISH_DIR)/timelines"
+
+# data/registry.csv is the input of make bundle for every area. A download that stops half way leaves a
+# partial file, which this then refuses to replace: use REGISTRY_FORCE=1 to fetch it again.
+registry:
+	@if [ -e data/registry.csv ] && [ "$(REGISTRY_FORCE)" != 1 ]; then \
+	  echo "make registry: data/registry.csv already exists and nothing was downloaded. To download it again and replace it: make registry REGISTRY_FORCE=1" >&2; exit 1; \
+	fi
+	mkdir -p data
+	curl -fL -o data/registry.csv "$(REGISTRY_URL)"
 
 # The overturemaps command is looked up on PATH: put the directory of $(PYTHON) first on it.
 extract:

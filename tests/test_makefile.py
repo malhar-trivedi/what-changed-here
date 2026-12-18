@@ -1,8 +1,10 @@
-"""The `tiles` and `publish` targets of the Makefile, run against throwaway directories.
+"""The `tiles`, `publish` and `registry` targets of the Makefile, run against throwaway directories.
 
-Never against build/ or web/public/data: BUNDLE_DIR and PUBLISH_DIR point into tmp_path.
+Never against build/, data/ or web/public/data: BUNDLE_DIR and PUBLISH_DIR point into tmp_path, and
+`registry` runs from a copy of the Makefile in tmp_path with a fake `curl` first on PATH (no network).
 """
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,7 +12,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-PUBLISHED = ["meta.json", "neighborhoods.json", "search.json", "places.json", "buildings.pmtiles"]
+PUBLISHED = ["meta.json", "neighborhoods.json", "search.json", "places.json", "buildings.pmtiles",
+             "bridge.csv"]
 
 pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
 needs_tippecanoe = pytest.mark.skipif(
@@ -31,7 +34,7 @@ def fake_bundle(directory, area=None):
     Every file holds "new <name>"; with `area`, meta.json is instead a JSON object with that area.
     """
     (directory / "timelines").mkdir(parents=True)
-    for name in PUBLISHED + ["bridge.csv", "buildings.geojsonl"]:
+    for name in PUBLISHED + ["buildings.geojsonl"]:
         (directory / name).write_text(f"new {name}", encoding="utf-8")
     if area is not None:
         (directory / "meta.json").write_text(json.dumps({"area": area}), encoding="utf-8")
@@ -75,19 +78,39 @@ def test_publish_deletes_an_old_places_json_before_copying_the_new_one(tmp_path)
     assert (target / "places.json").read_text(encoding="utf-8") == "new places.json"
 
 
+def test_publish_copies_bridge_csv_with_the_other_files(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle)
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert (target / "bridge.csv").read_text(encoding="utf-8") == "new bridge.csv"
+    assert sorted(tree(target)) == sorted(
+        PUBLISHED + ["timelines/mission.json", "timelines/castro-upper-market.json"])
+
+
+def test_publish_deletes_an_old_bridge_csv_before_copying_the_new_one(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle)
+    target.mkdir()
+    (target / "bridge.csv").write_text("old", encoding="utf-8")
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode == 0, run.stderr
+    assert (target / "bridge.csv").read_text(encoding="utf-8") == "new bridge.csv"
+
+
 def test_publish_deletes_the_old_files_there_first(tmp_path):
     bundle, target = tmp_path / "bundle", tmp_path / "public"
     fake_bundle(bundle)
     (target / "timelines").mkdir(parents=True)
     for stale in ("buildings.geojson", "timelines.json", "meta.json", "timelines/noe-valley.json"):
         (target / stale).write_text("old", encoding="utf-8")
-    (target / "bridge.csv").write_text("not ours to delete", encoding="utf-8")
+    (target / "notes.txt").write_text("not ours to delete", encoding="utf-8")
     run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
     assert run.returncode == 0, run.stderr
     files = tree(target)
     assert not {"buildings.geojson", "timelines.json", "timelines/noe-valley.json"} & set(files)
     assert files["meta.json"] == "new meta.json"
-    assert files["bridge.csv"] == "not ours to delete"
+    assert files["notes.txt"] == "not ours to delete"
     assert sorted(f for f in files if f.startswith("timelines/")) == [
         "timelines/castro-upper-market.json", "timelines/mission.json"]
 
@@ -147,6 +170,16 @@ def test_publish_of_another_area_refuses_names_both_and_leaves_the_target_untouc
     assert "san-francisco" in run.stderr and "mission" in run.stderr
     assert "ALLOW_AREA_CHANGE=1" in run.stderr
     assert tree(target) == before
+
+
+def test_publish_of_another_area_leaves_the_published_bridge_csv_alone(tmp_path):
+    bundle, target = tmp_path / "bundle", tmp_path / "public"
+    fake_bundle(bundle, area="mission")
+    published_area_dir(target, {"area": "san-francisco"})
+    (target / "bridge.csv").write_text("the city bridge", encoding="utf-8")
+    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
+    assert run.returncode != 0 and "ALLOW_AREA_CHANGE=1" in run.stderr
+    assert (target / "bridge.csv").read_text(encoding="utf-8") == "the city bridge"
 
 
 def test_publish_of_another_area_goes_ahead_with_allow_area_change(tmp_path):
@@ -253,25 +286,147 @@ def test_the_makefile_declares_notparallel_so_make_j_cannot_race_bundle_tiles_an
     assert ".NOTPARALLEL:" in lines
 
 
-def test_the_makefile_header_names_the_two_things_make_does_not_fetch():
-    """tippecanoe is a system dependency, and registry.csv is downloaded by hand."""
+def makefile_header():
     header = []
     for line in (REPO / "Makefile").read_text(encoding="utf-8").splitlines():
         if not line.startswith("#"):
             break
         header.append(line)
-    text = " ".join(header)
+    return header
+
+
+def test_the_makefile_header_says_registry_fetches_the_registry_and_extract_the_overture_files():
+    lines = makefile_header()
+    [registry] = [i for i, line in enumerate(lines) if line.startswith("#   make registry ")]
+    [extract] = [i for i, line in enumerate(lines) if line.startswith("#   make extract ")]
+    registry_text = " ".join(lines[registry:registry + 3])
+    extract_text = " ".join(lines[extract:extract + 2])
+    assert "data/registry.csv" in registry_text and "DataSF" in registry_text
+    assert "REGISTRY_FORCE=1" in registry_text
+    assert "Overture" in extract_text and "network" in extract_text
+
+
+def test_the_makefile_header_names_the_two_things_make_does_not_install():
+    """The Python packages and tippecanoe; the registry is no longer fetched by hand."""
+    text = " ".join(makefile_header())
     assert "brew install tippecanoe" in text and "system" in text
-    assert "data/registry.csv" in text and "DataSF" in text and "by hand" in text
+    assert "pip install -r requirements.txt" in text
+    assert "by hand" not in text
+
+
+def test_the_makefile_header_names_bridge_csv_among_the_files_publish_copies():
+    lines = makefile_header()
+    [start] = [i for i, line in enumerate(lines) if line.startswith("#   make publish ")]
+    assert "bridge.csv" in " ".join(lines[start:start + 3])
 
 
 def test_the_makefile_header_names_places_json_among_the_files_bundle_and_publish_handle():
-    header = []
-    for line in (REPO / "Makefile").read_text(encoding="utf-8").splitlines():
-        if not line.startswith("#"):
-            break
-        header.append(line)
-    assert "places.json" in " ".join(header)
+    assert "places.json" in " ".join(makefile_header())
+
+
+# ---- registry ---------------------------------------------------------------------------------
+
+REGISTRY_DOWNLOAD_URL = "https://data.sfgov.org/api/views/g8m3-pdis/rows.csv?accessType=DOWNLOAD"
+
+
+def registry_workdir(tmp_path):
+    """A working directory with a copy of the Makefile and a fake `curl` earlier on PATH than the real one.
+
+    The fake appends one line with its arguments to curl.log (next to the work directory), writes
+    "downloaded" to the file named by -o and exits 0. It never touches the network.
+    """
+    work, bin_dir = tmp_path / "work", tmp_path / "bin"
+    work.mkdir()
+    bin_dir.mkdir()
+    shutil.copy(REPO / "Makefile", work / "Makefile")
+    curl = bin_dir / "curl"
+    curl.write_text("#!/bin/sh\n"
+                    'echo "$*" >> "$FAKE_CURL_LOG"\n'
+                    "out=\n"
+                    'while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+                    '[ -z "$out" ] || echo downloaded > "$out"\n', encoding="utf-8")
+    curl.chmod(0o755)
+    return work
+
+
+def make_registry(work, *options, **variables):
+    env = {**os.environ, "PATH": f"{work.parent / 'bin'}{os.pathsep}{os.environ['PATH']}",
+           "FAKE_CURL_LOG": str(work.parent / "curl.log")}
+    args = ["make", "-C", str(work), "registry", *options] + [f"{k}={v}" for k, v in variables.items()]
+    return subprocess.run(args, capture_output=True, text=True, env=env)
+
+
+def curl_calls(work):
+    """One string per call of the fake curl: its arguments joined by spaces (empty list: never called)."""
+    log = work.parent / "curl.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def test_registry_recipe_makes_the_data_directory_and_downloads_the_datasf_export(tmp_path):
+    """`make -n` prints the recipe without running it."""
+    work = registry_workdir(tmp_path)
+    run = make_registry(work, "-n")
+    assert run.returncode == 0, run.stderr
+    lines = run.stdout.splitlines()
+    assert f'curl -fL -o data/registry.csv "{REGISTRY_DOWNLOAD_URL}"' in lines
+    assert lines.index("mkdir -p data") < lines.index(
+        f'curl -fL -o data/registry.csv "{REGISTRY_DOWNLOAD_URL}"')
+    assert curl_calls(work) == [] and not (work / "data").exists()
+
+
+def test_registry_url_can_be_overridden(tmp_path):
+    work = registry_workdir(tmp_path)
+    run = make_registry(work, "-n", REGISTRY_URL="https://example.test/registry.csv")
+    assert run.returncode == 0, run.stderr
+    assert 'curl -fL -o data/registry.csv "https://example.test/registry.csv"' in run.stdout.splitlines()
+    assert "data.sfgov.org" not in run.stdout
+
+
+def test_registry_downloads_to_data_registry_csv_when_there_is_none(tmp_path):
+    work = registry_workdir(tmp_path)
+    run = make_registry(work)
+    assert run.returncode == 0, run.stderr
+    assert curl_calls(work) == [f"-fL -o data/registry.csv {REGISTRY_DOWNLOAD_URL}"]
+    assert (work / "data" / "registry.csv").read_text(encoding="utf-8") == "downloaded\n"
+
+
+def test_registry_downloads_from_the_overridden_url(tmp_path):
+    work = registry_workdir(tmp_path)
+    run = make_registry(work, REGISTRY_URL="https://example.test/registry.csv")
+    assert run.returncode == 0, run.stderr
+    assert curl_calls(work) == [
+        "-fL -o data/registry.csv https://example.test/registry.csv"]
+
+
+@pytest.mark.parametrize("force", [{}, {"REGISTRY_FORCE": 0}, {"REGISTRY_FORCE": "yes"}])
+def test_registry_refuses_when_the_file_exists_and_downloads_nothing(tmp_path, force):
+    work = registry_workdir(tmp_path)
+    (work / "data").mkdir()
+    (work / "data" / "registry.csv").write_text("the one I have", encoding="utf-8")
+    run = make_registry(work, **force)
+    assert run.returncode != 0
+    assert "data/registry.csv" in run.stderr and "REGISTRY_FORCE=1" in run.stderr
+    assert curl_calls(work) == []
+    assert (work / "data" / "registry.csv").read_text(encoding="utf-8") == "the one I have"
+
+
+def test_registry_force_downloads_again_over_the_existing_file(tmp_path):
+    work = registry_workdir(tmp_path)
+    (work / "data").mkdir()
+    (work / "data" / "registry.csv").write_text("the one I have", encoding="utf-8")
+    run = make_registry(work, REGISTRY_FORCE=1)
+    assert run.returncode == 0, run.stderr
+    assert curl_calls(work) == [f"-fL -o data/registry.csv {REGISTRY_DOWNLOAD_URL}"]
+    assert (work / "data" / "registry.csv").read_text(encoding="utf-8") == "downloaded\n"
+
+
+def test_registry_runs_even_when_a_file_named_registry_exists(tmp_path):
+    """The target is phony."""
+    work = registry_workdir(tmp_path)
+    (work / "registry").write_text("", encoding="utf-8")
+    run = make_registry(work)
+    assert run.returncode == 0, run.stderr
+    assert len(curl_calls(work)) == 1
 
 
 # ---- bundle -----------------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { AddressSearch } from './components/AddressSearch';
 import { BuildingPanel } from './components/BuildingPanel';
+import { Credits } from './components/Credits';
 import { Footer } from './components/Footer';
 import { Legend } from './components/Legend';
 import { MapView, type FocusBounds } from './components/MapView';
@@ -192,6 +193,7 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
         storefrontOnly={storefrontOnly}
         onStorefrontOnlyChange={setStorefrontOnly}
       />
+      <Credits registryAsOf={meta.registry_as_of} overtureRelease={meta.overture_release} />
       <div className="bottom-stack">
         {selection !== null && (
           <BuildingPanel
