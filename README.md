@@ -28,7 +28,7 @@ Overture Maps gives the physical city (buildings, places, addresses) as a snapsh
 
 ## Cuts and rough edges
 
-- No phone layout: desktop only. On windows shorter than about 690 px the opening hint covers the top of the legend until the first click.
+- No phone layout: desktop only. On windows narrower than 1,104 px and shorter than about 690 px, the opening hint covers the top of the legend until the first building is selected.
 - The app does not yet say on screen that the registry is reliable only from about 2013 and that closures are recorded late; this README and the notes do.
 - 62% of the Mission's registrations have no business type; a name-based labeling prototype exists but is not shipped.
 - Address search only, no business-name search.
@@ -61,7 +61,7 @@ make bundle tiles publish AREA=san-francisco    # join, tiles, copy into web/pub
 make test
 ```
 
-`AREA=mission` (the default) builds the small Mission test area in seconds. Run from the inputs in `data/`, the city build reproduces the committed bundle byte for byte.
+`AREA=mission` (the default) builds the small Mission test area in seconds. Run from the same inputs (the 2026-12-14 registry snapshot and Overture release 2026-11-18.0 in `data/`) with tippecanoe 2.79.0, the city build reproduces the committed bundle byte for byte; a fresh `make registry` downloads newer data, so its bundle will differ.
 
 ## Deploy
 
