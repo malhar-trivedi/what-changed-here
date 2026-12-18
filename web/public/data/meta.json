@@ -18,5 +18,17 @@
     "minzoom": 11,
     "maxzoom": 16
   },
-  "neighborhood_count": 41
+  "neighborhood_count": 41,
+  "places": {
+    "file": "places.json",
+    "count": 53211,
+    "min_confidence": 0.6,
+    "groups": [
+      "Food & Drink",
+      "Shopping",
+      "Arts & Sights",
+      "Parks & Recreation",
+      "Everything else"
+    ]
+  }
 }
