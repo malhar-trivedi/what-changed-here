@@ -3,6 +3,8 @@ import {
   formatPhone,
   phoneHref,
   placeFeatures,
+  placeStacks,
+  stackOf,
   websiteHref,
   websiteLabel,
   type PlaceRow,
@@ -209,5 +211,132 @@ describe('websiteLabel', () => {
   it('is the text itself, trimmed, when it is not a web address', () => {
     expect(websiteLabel('  not a url ')).toBe('not a url');
     expect(websiteLabel('javascript:alert(1)')).toBe('javascript:alert(1)');
+  });
+});
+
+describe('placeStacks', () => {
+  it('has one stack per point, holding the indices of the rows at that point in ascending order', () => {
+    const rows: PlaceRow[] = [
+      row(-122.42, 37.76, 0, 'A'),
+      row(-122.41, 37.77, 1, 'B'),
+      row(-122.42, 37.76, 3, 'C'),
+      row(-122.41, 37.77, 0, 'D'),
+      row(-122.42, 37.76, 2, 'E'),
+    ];
+    const stacks = placeStacks(rows);
+    expect(stacks.size).toBe(2);
+    expect(stacks.get('-122.42,37.76')).toEqual([0, 2, 4]);
+    expect(stacks.get('-122.41,37.77')).toEqual([1, 3]);
+  });
+
+  it('gives a lone row a stack of its own', () => {
+    const stacks = placeStacks([row(-122.4, 37.7, 0, 'Only')]);
+    expect([...stacks.entries()]).toEqual([['-122.4,37.7', [0]]]);
+  });
+
+  it('has no stacks for no rows', () => {
+    expect(placeStacks([]).size).toBe(0);
+  });
+
+  it('holds 301 rows at one point in one stack, in index order', () => {
+    const rows = Array.from({ length: 301 }, (_, i) => row(-122.403245, 37.789318, i % 5, `Suite ${i}`));
+    const stacks = placeStacks(rows);
+    expect(stacks.size).toBe(1);
+    expect(stacks.get('-122.403245,37.789318')).toEqual(rows.map((_, i) => i));
+  });
+
+  it('keeps points that differ only in the sixth decimal apart, in longitude and in latitude', () => {
+    const rows: PlaceRow[] = [
+      row(-122.403245, 37.789318, 0, 'A'),
+      row(-122.403246, 37.789318, 0, 'B'),
+      row(-122.403245, 37.789319, 0, 'C'),
+      row(-122.403245, 37.789318, 0, 'D'),
+    ];
+    const stacks = placeStacks(rows);
+    expect(stacks.size).toBe(3);
+    expect(stacks.get('-122.403245,37.789318')).toEqual([0, 3]);
+    expect(stacks.get('-122.403246,37.789318')).toEqual([1]);
+    expect(stacks.get('-122.403245,37.789319')).toEqual([2]);
+  });
+
+  it('is not fooled by a longitude and a latitude that read the same when joined', () => {
+    const stacks = placeStacks([row(1, 23, 0, 'A'), row(12, 3, 0, 'B')]);
+    expect(stacks.size).toBe(2);
+  });
+
+  it('builds the stacks of 53,211 rows, 34% of them under another dot, in well under a second', () => {
+    const rows: PlaceRow[] = [];
+    for (let i = 0; i < 53_211; i++) {
+      // About three rows to a point, with a few thousand points spread over the city.
+      const point = Math.floor(i / 3.2);
+      rows.push(row(-122.5 + (point % 400) * 0.000231, 37.7 + Math.floor(point / 400) * 0.000187, i % 5, `Place ${i}`));
+    }
+    const started = performance.now();
+    const stacks = placeStacks(rows);
+    const took = performance.now() - started;
+    expect(took).toBeLessThan(500);
+    let counted = 0;
+    for (const stack of stacks.values()) counted += stack.length;
+    expect(counted).toBe(53_211);
+    expect(stacks.size).toBeLessThan(53_211);
+  });
+});
+
+describe('stackOf', () => {
+  // Three rows share the first point (groups 0, 1, 0), two the second (groups 1, 1), one is alone.
+  const rows: PlaceRow[] = [
+    row(-122.42, 37.76, 0, 'Cafe'),
+    row(-122.42, 37.76, 1, 'Shop'),
+    row(-122.41, 37.77, 1, 'Kiosk'),
+    row(-122.42, 37.76, 0, 'Bar'),
+    row(-122.41, 37.77, 1, 'Boutique'),
+    row(-122.4, 37.75, 3, 'Park'),
+  ];
+  const stacks = placeStacks(rows);
+
+  it('under All, is every row at the point of the place, in index order, from whichever of them is asked about', () => {
+    expect(stackOf(stacks, rows, 0, null)).toEqual([0, 1, 3]);
+    expect(stackOf(stacks, rows, 1, null)).toEqual([0, 1, 3]);
+    expect(stackOf(stacks, rows, 3, null)).toEqual([0, 1, 3]);
+    expect(stackOf(stacks, rows, 4, null)).toEqual([2, 4]);
+  });
+
+  it('under a group, keeps only the rows of that group, and still holds the place itself', () => {
+    expect(stackOf(stacks, rows, 0, 0)).toEqual([0, 3]);
+    expect(stackOf(stacks, rows, 3, 0)).toEqual([0, 3]);
+    expect(stackOf(stacks, rows, 1, 1)).toEqual([1]);
+    expect(stackOf(stacks, rows, 2, 1)).toEqual([2, 4]);
+  });
+
+  it('is the place alone when nothing shares its point', () => {
+    expect(stackOf(stacks, rows, 5, null)).toEqual([5]);
+    expect(stackOf(stacks, rows, 5, 3)).toEqual([5]);
+  });
+
+  it('holds only the other rows of the group when the group of the place is filtered out, never the place', () => {
+    expect(stackOf(stacks, rows, 1, 0)).toEqual([0, 3]);
+    expect(stackOf(stacks, rows, 1, 0)).not.toContain(1);
+    expect(stackOf(stacks, rows, 5, 0)).toEqual([]);
+  });
+
+  it('is empty for an index that is not a row', () => {
+    expect(stackOf(stacks, rows, 99, null)).toEqual([]);
+    expect(stackOf(stacks, rows, -1, null)).toEqual([]);
+  });
+
+  it('gives an array of its own, so changing it leaves the stacks alone', () => {
+    stackOf(stacks, rows, 0, null).push(42);
+    stackOf(stacks, rows, 0, 0).push(42);
+    expect(stacks.get('-122.42,37.76')).toEqual([0, 1, 3]);
+  });
+
+  it('answers for a stack of 301 rows, under All and under a group', () => {
+    const many = Array.from({ length: 301 }, (_, i) => row(-122.4, 37.79, i % 3, `Suite ${i}`));
+    const manyStacks = placeStacks(many);
+    expect(stackOf(manyStacks, many, 150, null)).toHaveLength(301);
+    const group1 = stackOf(manyStacks, many, 151, 1);
+    expect(group1).toHaveLength(100);
+    expect(group1.every((i) => many[i]?.[2] === 1)).toBe(true);
+    expect(group1).toContain(151);
   });
 });

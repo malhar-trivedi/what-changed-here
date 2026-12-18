@@ -919,6 +919,45 @@ body,
   color: var(--muted);
 }
 
+/*
+ * Many businesses share one point, so a spot with several places gets a row of ‹ k of n at this spot ›. It sits between
+ * the header and the body so that it stays in view while a long body scrolls.
+ */
+.place-card-stepper {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.place-card-stack {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.place-card-step {
+  flex: none;
+  width: 40px;
+  height: 32px;
+  padding: 0;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.place-card-step:hover {
+  background: var(--line);
+}
+
 .place-card-body {
   flex: 1 1 auto;
   min-height: 0;

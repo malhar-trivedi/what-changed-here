@@ -44,6 +44,40 @@ export function placeFeatures(
   return { type: 'FeatureCollection', features };
 }
 
+/**
+ * The rows that sit on the same point, found once for a list of rows: the key is `` `${lon},${lat}` `` and the value the
+ * indices of the rows at that point, in ascending order. places.json rounds coordinates to 6 decimals, so equal text
+ * is the same point. Overture puts many businesses of one building on one point, and the map draws them on one pixel.
+ */
+export function placeStacks(rows: readonly PlaceRow[]): Map<string, number[]> {
+  const stacks = new Map<string, number[]>();
+  rows.forEach(([lon, lat], i) => {
+    const key = `${lon},${lat}`;
+    const stack = stacks.get(key);
+    if (stack) stack.push(i);
+    else stacks.set(key, [i]);
+  });
+  return stacks;
+}
+
+/**
+ * The indices of the rows at the point of row `index`, in ascending order, keeping only the rows of `group` when it is
+ * not null. It holds `index` itself whenever the group of that row is shown; a row whose group is filtered out gets
+ * the other rows of the group at its point, without itself (and none for an `index` that is not a row). The array is
+ * the caller's own.
+ */
+export function stackOf(
+  stacks: ReadonlyMap<string, readonly number[]>,
+  rows: readonly PlaceRow[],
+  index: number,
+  group: number | null,
+): number[] {
+  const row = rows[index];
+  if (!row) return [];
+  const stack = stacks.get(`${row[0]},${row[1]}`) ?? [index];
+  return group === null ? [...stack] : stack.filter((i) => rows[i]?.[2] === group);
+}
+
 /** `+14156247559` as `(415) 624-7559`. Any other text, such as a number outside the US, comes back as it is. */
 export function formatPhone(raw: string): string {
   const match = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(raw);
