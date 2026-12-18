@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeSampleBundle } from '../../scripts/make-sample-data.mjs';
 import { contractViolations, readBundleDir } from '../test/bundleContract';
+import type { PlaceRow } from '../lib/places';
 import type { BuildingFeature, Meta, Neighborhood, Timelines } from './types';
 
 // What the sample generator promises. These checks are about the SAMPLE content, so they run on
@@ -41,11 +42,12 @@ describe('sample data generator', () => {
     expect(contractViolations(bundle).slice(0, 20)).toEqual([]);
   });
 
-  it('writes the files of the whole-city layout, and no pmtiles file or old single files', () => {
+  it('writes the files of the whole-city layout and places.json, and no pmtiles file or old single files', () => {
     expect(filesOf(dir).sort()).toEqual([
       'buildings.geojsonl',
       'meta.json',
       'neighborhoods.json',
+      'places.json',
       'search.json',
       ...Object.keys(timelinesBySlug).sort().map((slug) => `timelines/${slug}.json`),
     ].sort());
@@ -214,5 +216,53 @@ describe('sample data generator', () => {
         expect((storefrontCode ?? 0) & ~(code ?? 0)).toBe(0);
       }
     });
+  });
+});
+
+describe('sample places', () => {
+  const places = bundle.places as PlaceRow[];
+
+  it('writes places.json, and meta.places names it and counts its rows', () => {
+    expect(places.length).toBeGreaterThan(0);
+    expect(meta.places).toEqual({
+      file: 'places.json',
+      count: places.length,
+      min_confidence: 0.6,
+      groups: ['Food & Drink', 'Shopping', 'Arts & Sights', 'Parks & Recreation', 'Everything else'],
+    });
+  });
+
+  it('has enough places for the map to cluster them', () => {
+    expect(places.length).toBeGreaterThanOrEqual(40);
+  });
+
+  it('has places in every group', () => {
+    expect([...new Set(places.map(([, , group]) => group))].sort()).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it('puts every place in the Mission, near the buildings', () => {
+    for (const [lon, lat, , name] of places) {
+      expect(Math.abs(lon + 122.4148), name).toBeLessThan(0.02);
+      expect(Math.abs(lat - 37.7599), name).toBeLessThan(0.02);
+    }
+  });
+
+  it('has a place with every field, and places that lack a category, an address, a phone or a website', () => {
+    expect(places.some((row) => row.slice(4).every((field) => field !== null))).toBe(true);
+    for (const [index, field] of [[4, 'category'], [5, 'address'], [6, 'phone'], [7, 'website']] as const) {
+      expect(
+        places.some((row) => row[index] === null),
+        field,
+      ).toBe(true);
+    }
+  });
+
+  it('has the awkward values the card must show as plain text: a website that is not a web address, HTML and quotes in a name and an address, a phone outside the US', () => {
+    const websites = places.map(([, , , , , , , website]) => website).filter((website): website is string => website !== null);
+    expect(websites.some((website) => website.startsWith('javascript:'))).toBe(true);
+    expect(websites.some((website) => !/^[a-z][a-z0-9+.-]*:/i.test(website))).toBe(true);
+    expect(places.some(([, , , name]) => /<[a-z]+>/.test(name) && name.includes('"'))).toBe(true);
+    expect(places.some(([, , , , , address]) => address !== null && address.includes('"'))).toBe(true);
+    expect(places.some(([, , , , , , phone]) => phone !== null && !phone.startsWith('+1'))).toBe(true);
   });
 });

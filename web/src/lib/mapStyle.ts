@@ -2,7 +2,8 @@ import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
 import { yearCodeProperty } from './storefront';
 import { yearProperty } from './years';
 
-export const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
+/** OpenFreeMap's colorful Liberty style: parks, water and landmarks are tinted, and its labels name them. */
+export const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 /** The map opens fitted to the area the data covers, with this much room (in pixels) around it. */
 export const FIT_PADDING_PX = 40;
 
@@ -13,6 +14,14 @@ export const MAX_BOUNDS: [[number, number], [number, number]] = [
 ];
 /** Low enough that a wide window shows the whole city (about 0.16 by 0.125 degrees). */
 export const MIN_ZOOM = 11;
+
+/**
+ * The id of the first symbol (label or icon) layer of a basemap style, or undefined when it has none. Layers added
+ * before this id are drawn under every label the style has.
+ */
+export function firstSymbolLayerId(layers: readonly { id: string; type: string }[]): string | undefined {
+  return layers.find((layer) => layer.type === 'symbol')?.id;
+}
 
 export const SOURCE_ID = 'buildings';
 export const FILL_LAYER_ID = 'buildings-fill';

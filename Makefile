@@ -1,18 +1,25 @@
 # Data bundle pipeline. Run from the repository root.
 #   make bundle   join the snapshot in data/ and write the bundle of docs/bundle-contract.md into
-#                 build/bundle/: meta.json, neighborhoods.json, search.json, timelines/<slug>.json,
-#                 buildings.geojsonl and bridge.csv; bridge.csv gets its address_check column from
-#                 data/<prefix>_addresses.parquet and leaves it empty when that file is missing
+#                 build/bundle/: meta.json, neighborhoods.json, search.json, places.json,
+#                 timelines/<slug>.json, buildings.geojsonl and bridge.csv; places.json is made
+#                 from data/<prefix>_places.parquet (the join needs that file anyway); bridge.csv
+#                 gets its address_check column from data/<prefix>_addresses.parquet and leaves
+#                 it empty when that file is missing
 #   make tiles    turn build/bundle/buildings.geojsonl into build/bundle/buildings.pmtiles with
 #                 tippecanoe (run make bundle first; make bundle deletes a stale pmtiles file)
 #   make publish  copy the files the app serves (meta.json, neighborhoods.json, search.json,
-#                 buildings.pmtiles, timelines/) into PUBLISH_DIR (default web/public/data), after
-#                 deleting the old ones there; needs make bundle tiles first. This replaces the
-#                 data the app is running on, so point PUBLISH_DIR elsewhere to try it out. It
-#                 refuses to put one area over another (the Mission over the city, say), because
-#                 the default AREA is the small one; make publish ALLOW_AREA_CHANGE=1 overrides.
+#                 places.json, buildings.pmtiles, timelines/) into PUBLISH_DIR (default
+#                 web/public/data), after deleting the old ones there; needs make bundle tiles
+#                 first. This replaces the data the app is running on, so point PUBLISH_DIR
+#                 elsewhere to try it out. It refuses to put one area over another (the Mission
+#                 over the city, say), because the default AREA is the small one; make publish
+#                 ALLOW_AREA_CHANGE=1 overrides.
 #   make extract  download the Overture buildings, places and addresses of the area into data/
 #                 (needs the network; skips what data/ already holds for the release)
+#   make web      build the web app into web/dist and serve it at http://localhost:4173 until
+#                 you press Ctrl-C (WEB_PORT=5000 changes the port); needs npm ci in web/ once and
+#                 the data in web/public/data (make bundle tiles publish); the preview server
+#                 answers the range requests the map tiles need, a plain static server does not
 #   make test     run the pytest suite (needs pytest in the same Python)
 # AREA is mission (the default, the small dev and test area) or san-francisco (the whole city); its
 # input files are data/<prefix>_{buildings,places,addresses}.parquet (scripts/areas.py), and
@@ -30,10 +37,11 @@ AREA ?= mission
 BUNDLE_DIR ?= build/bundle
 PUBLISH_DIR ?= web/public/data
 TIPPECANOE ?= tippecanoe
+WEB_PORT ?= 4173
 # Set to 1 to let make publish replace the area in PUBLISH_DIR with another one.
 ALLOW_AREA_CHANGE ?=
 # What the app loads from PUBLISH_DIR besides the timelines/ directory.
-PUBLISHED_FILES = meta.json neighborhoods.json search.json buildings.pmtiles
+PUBLISHED_FILES = meta.json neighborhoods.json search.json places.json buildings.pmtiles
 # Files of the single-file layout that publish deletes from PUBLISH_DIR.
 OLD_PUBLISHED_FILES = buildings.geojson timelines.json
 # The file prefix of the area, from scripts/areas.py (expanded only where it is used).
@@ -44,11 +52,11 @@ META_AREA = $(PYTHON) -c 'import json, sys; print(json.load(open(sys.argv[1])).g
 # Nothing here declares prerequisites, so make -j bundle tiles publish would start them all at once.
 .NOTPARALLEL:
 
-.PHONY: bundle tiles publish extract test
+.PHONY: bundle tiles publish extract web test
 
 bundle:
 	$(PYTHON) scripts/join.py --data-dir data --db build/work.duckdb --as-of $(AS_OF) --area $(AREA)
-	$(PYTHON) scripts/bundle.py --db build/work.duckdb --out $(BUNDLE_DIR) --as-of $(AS_OF) --overture-release $(OVERTURE_RELEASE) --area $(AREA) --addresses data/$(AREA_PREFIX)_addresses.parquet
+	$(PYTHON) scripts/bundle.py --db build/work.duckdb --out $(BUNDLE_DIR) --as-of $(AS_OF) --overture-release $(OVERTURE_RELEASE) --area $(AREA) --addresses data/$(AREA_PREFIX)_addresses.parquet --places data/$(AREA_PREFIX)_places.parquet
 
 # Zooms 11 to 16 with no feature dropped, so every building is in the tiles (bundle contract).
 # --no-tiny-polygon-reduction matters: without it tippecanoe merges the smallest buildings away at
@@ -77,6 +85,13 @@ publish:
 # The overturemaps command is looked up on PATH: put the directory of $(PYTHON) first on it.
 extract:
 	PATH="$(abspath $(dir $(PYTHON))):$$PATH" $(PYTHON) scripts/extract_overture.py --area $(AREA) --release $(OVERTURE_RELEASE)
+
+# Builds into web/dist, then serves that folder; the server runs until it is stopped. A server already
+# running on the port makes the second step fail, so stop it first or pick another WEB_PORT.
+web:
+	@test -d web/node_modules || { echo "make web: web/node_modules not found; run: cd web && npm ci" >&2; exit 1; }
+	cd web && npm run build
+	cd web && npm run preview -- --port $(WEB_PORT)
 
 test:
 	$(PYTHON) -m pytest tests -q

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PLACE_GROUPS } from './lib/places';
 
 // The theme values come from the plan doc's Theme section. CSS cannot be rendered in jsdom, so this
 // pins the exact values the plan names; how it looks is checked in the browser.
@@ -304,5 +305,173 @@ describe('buildings map error notice', () => {
     const phoneBlocks = [...css.matchAll(/@media \(max-width: 639px\) \{([\s\S]*?)\n\}/g)].map((match) => match[1] ?? '');
     expect(phoneBlocks.length).toBeGreaterThan(0);
     for (const block of phoneBlocks) expect(block).not.toMatch(/map-error/);
+  });
+});
+
+describe('place chips and the place card', () => {
+  // The chips (top right) and the card (the slot of the building panel) are laid out for wide screens only; CSS cannot be
+  // laid out in jsdom, so this pins the numbers the placement was worked out with, and how it looks is checked in a browser.
+  const blocksOf = (query: string): string =>
+    [...css.matchAll(new RegExp(`@media \\(${query}\\) \\{([\\s\\S]*?)\\n\\}`, 'g'))].map((match) => match[1] ?? '').join('\n');
+  const desktop = blocksOf('min-width: 640px');
+  const phone = blocksOf('max-width: 639px');
+  /** The declarations of the first rule in `source` whose selector is exactly `selector`. */
+  const declarations = (source: string, selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/, /g, ',\\s*');
+    return new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]*)\\}`).exec(source)?.[1] ?? '';
+  };
+  const px = (rule: string, property: string): number => Number(new RegExp(`(?:^|[\\s;])${property}:\\s*(\\d+)px`).exec(rule)?.[1]);
+
+  describe('the colors of the groups', () => {
+    it.each(PLACE_GROUPS.map(({ id, label, color }) => [id, label, color] as const))('--place-%i, %s, is %s as the map draws it', (id, _label, color) => {
+      expect(rootToken(`--place-${id}`)?.toUpperCase()).toBe(color.toUpperCase());
+    });
+
+    it.each(PLACE_GROUPS.map(({ id }) => [id] as const))('colors the dot of group %i from its token, and from nothing else', (id) => {
+      const rule = declarations(css, `.place-dot[data-group='${id}']`);
+      expect(rule).toMatch(new RegExp(`background:\\s*var\\(--place-${id}\\)`));
+      expect(rule).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    });
+
+    it('has the five groups and no other', () => {
+      expect([...css.matchAll(/--place-(\d+):/g)].map((match) => Number(match[1]))).toEqual([0, 1, 2, 3, 4]);
+    });
+  });
+
+  describe('the chip bar', () => {
+    const bar = declarations(desktop, '.place-chips');
+    const chip = declarations(css, '.place-chip');
+
+    it('is one row at the top right of the map, left of the attribution control that sits in the corner', () => {
+      expect(bar).toMatch(/position:\s*absolute/);
+      expect(px(bar, 'top')).toBe(8);
+      expect(px(bar, 'right')).toBe(48);
+      expect(declarations(css, '.place-chips')).toMatch(/display:\s*flex/);
+      expect(declarations(css, '.place-chips')).toMatch(/align-items:\s*center/);
+    });
+
+    it('keeps each chip on one line and never wraps the row, so the row stays one row', () => {
+      expect(chip).toMatch(/white-space:\s*nowrap/);
+      expect(declarations(css, '.place-chips')).toMatch(/flex-wrap:\s*nowrap/);
+      expect(declarations(css, '.place-chips-status')).toMatch(/white-space:\s*nowrap/);
+    });
+
+    it('ends above the top of the building panel and of the top left column, which start at 56 px', () => {
+      const panelTop = Number(/\.building-panel\s*\{[^}]*?\btop:\s*(\d+)px/.exec(css)?.[1]);
+      expect(panelTop).toBe(56);
+      expect(px(chip, 'min-height')).toBeGreaterThan(0);
+      expect(px(bar, 'top') + px(chip, 'min-height')).toBeLessThanOrEqual(panelTop);
+    });
+
+    it('stays under the map controls (z-index 2 in MapLibre), so the attribution is readable when it is opened over the row', () => {
+      const level = (rule: string) => Number(/z-index:\s*(\d+)/.exec(rule)?.[1]);
+      expect(level(declarations(css, '.place-chips'))).toBe(1);
+      expect(level(declarations(desktop, '.top-left'))).toBeGreaterThan(level(declarations(css, '.place-chips')));
+    });
+
+    it('is a row of dark pills like the other chips, from the shared surface rule', () => {
+      const group = /(\.app-title,[^{]*)\{/.exec(css)?.[1] ?? '';
+      for (const selector of ['.place-chip', '.place-chips-status']) expect(group).toContain(selector);
+      expect(chip).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+      expect(chip).not.toMatch(/background/);
+    });
+
+    it('marks the pressed chip with more than a shade, in the accent color', () => {
+      const rule = declarations(css, ".place-chip[aria-pressed='true']");
+      expect(rule).toMatch(/color:\s*var\(--accent\)/);
+      expect(rule).toMatch(/border-color:\s*var\(--accent\)/);
+    });
+
+    it('gives the dots a ring of the ink color, like the white ring of the dots on the map', () => {
+      expect(declarations(css, '.place-dot')).toMatch(/box-shadow:\s*0 0 0 1\.5px var\(--ink\)/);
+    });
+
+    it('hides the status note while it has nothing to say, so the empty note takes no room in the row', () => {
+      expect(declarations(css, '.place-chips-status:empty')).toMatch(/display:\s*none/);
+    });
+
+    it('gives the Retry button a hit area at least 24 px tall, in the accent color', () => {
+      const rule = declarations(css, '.place-chips-retry');
+      expect(px(rule, 'min-height')).toBeGreaterThanOrEqual(24);
+      expect(rule).toMatch(/color:\s*var\(--accent\)/);
+    });
+  });
+
+  describe('the card', () => {
+    const card = declarations(desktop, '.place-card');
+    const panel = declarations(desktop, '.building-panel');
+
+    it('sits in the slot of the building panel: the same top, right edge and width', () => {
+      expect(card).toMatch(/position:\s*fixed/);
+      expect(px(card, 'top')).toBe(px(panel, 'top'));
+      expect(card).toMatch(/right:\s*var\(--gutter\)/);
+      expect(panel).toMatch(/right:\s*var\(--gutter\)/);
+      expect(px(card, 'width')).toBe(360);
+      expect(px(card, 'width')).toBe(px(panel, 'width'));
+    });
+
+    it('never reaches the slider panel: it ends where the building panel ends, or higher', () => {
+      expect(panel).toMatch(/bottom:\s*calc\(var\(--gutter\) \+ var\(--bar-h\) \+ 8px\)/);
+      expect(card).toMatch(/max-height:\s*calc\(100vh - 56px - var\(--gutter\) - var\(--bar-h\) - 8px\)/);
+    });
+
+    it('is a dark floating surface with the radius of the panels, from the shared rule', () => {
+      const group = /(\.app-title,[^{]*)\{/.exec(css)?.[1] ?? '';
+      expect(group).toContain('.place-card');
+      expect(declarations(css, '.place-card')).toMatch(/border-radius:\s*var\(--radius-panel\)/);
+    });
+
+    it('lets a long body scroll instead of growing past the slot', () => {
+      expect(declarations(css, '.place-card-body')).toMatch(/overflow-y:\s*auto/);
+    });
+
+    it('breaks a long word of the data instead of running out of the card', () => {
+      expect(declarations(css, '.place-card')).toMatch(/overflow-wrap:\s*anywhere/);
+    });
+
+    it('mutes the line about the source of the data', () => {
+      expect(declarations(css, '.place-card-source')).toMatch(/color:\s*var\(--muted\)/);
+    });
+  });
+
+  describe('the stepper through the places at one spot', () => {
+    const stepper = declarations(css, '.place-card-stepper');
+    const step = declarations(css, '.place-card-step');
+    const stack = declarations(css, '.place-card-stack');
+
+    it('is a row under the header that never shrinks and does not scroll away with the body: the buttons and the count side by side', () => {
+      expect(stepper).toMatch(/flex:\s*none/);
+      expect(stepper).toMatch(/display:\s*flex/);
+      expect(stepper).toMatch(/align-items:\s*center/);
+      expect(stepper).toMatch(/justify-content:\s*space-between/);
+      expect(stepper).toMatch(/border-bottom:\s*1px solid var\(--line\)/);
+    });
+
+    it('sits before the scrolling body in the stylesheet, as it does in the card', () => {
+      expect(css.indexOf('.place-card-stepper {')).toBeGreaterThan(css.indexOf('.place-card-header {'));
+      expect(css.indexOf('.place-card-stepper {')).toBeLessThan(css.indexOf('.place-card-body {'));
+    });
+
+    it('gives each button a hit area of at least 24 px, in the ink color, with the hover of the close button', () => {
+      expect(px(step, 'width')).toBeGreaterThanOrEqual(24);
+      expect(px(step, 'height')).toBeGreaterThanOrEqual(24);
+      expect(step).toMatch(/color:\s*var\(--ink\)/);
+      expect(step).toMatch(/cursor:\s*pointer/);
+      expect(declarations(css, '.place-card-step:hover')).toMatch(/background:\s*var\(--line\)/);
+    });
+
+    it('mutes the count and keeps it on one line', () => {
+      expect(stack).toMatch(/color:\s*var\(--muted\)/);
+      expect(stack).toMatch(/white-space:\s*nowrap/);
+    });
+
+    it('takes its colors from the theme tokens and has none of its own', () => {
+      for (const rule of [stepper, step, stack, declarations(css, '.place-card-step:hover')]) expect(rule).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    });
+  });
+
+  it('adds nothing to the phone blocks', () => {
+    expect(phone.length).toBeGreaterThan(0);
+    expect(phone).not.toMatch(/place-/);
   });
 });

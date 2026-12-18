@@ -1,5 +1,5 @@
 import type { Meta, Neighborhood } from './types';
-import { isMeta, isNeighborhoods, isSearchRows, isTimelines } from './validate';
+import { isMeta, isNeighborhoods, isPlaceRows, isSearchRows, isTimelines } from './validate';
 
 const meta: Meta = {
   area: 'san-francisco',
@@ -45,6 +45,42 @@ describe('isMeta', () => {
 
   it('rejects a missing neighborhood_count', () => {
     expect(isMeta(without(meta, 'neighborhood_count'))).toBe(false);
+  });
+
+  describe('places', () => {
+    const places = {
+      file: 'places.json',
+      count: 53211,
+      min_confidence: 0.6,
+      groups: ['Food & Drink', 'Shopping', 'Arts & Sights', 'Parks & Recreation', 'Everything else'],
+    };
+
+    it('accepts a bundle with no places, as every bundle from before M4b is', () => {
+      expect(isMeta(meta)).toBe(true);
+      expect(isMeta({ ...meta, places: undefined })).toBe(true);
+    });
+
+    it('accepts the places entry of the contract', () => {
+      expect(isMeta({ ...meta, places })).toBe(true);
+    });
+
+    it('rejects a places entry that is not an object, or is null', () => {
+      expect(isMeta({ ...meta, places: 'places.json' })).toBe(false);
+      expect(isMeta({ ...meta, places: null })).toBe(false);
+      expect(isMeta({ ...meta, places: [places] })).toBe(false);
+    });
+
+    it('rejects a places entry with a missing or mistyped field', () => {
+      expect(isMeta({ ...meta, places: without(places, 'file') })).toBe(false);
+      expect(isMeta({ ...meta, places: { ...places, file: 7 } })).toBe(false);
+      expect(isMeta({ ...meta, places: without(places, 'count') })).toBe(false);
+      expect(isMeta({ ...meta, places: { ...places, count: '53211' } })).toBe(false);
+      expect(isMeta({ ...meta, places: without(places, 'min_confidence') })).toBe(false);
+      expect(isMeta({ ...meta, places: { ...places, min_confidence: '0.6' } })).toBe(false);
+      expect(isMeta({ ...meta, places: without(places, 'groups') })).toBe(false);
+      expect(isMeta({ ...meta, places: { ...places, groups: 'Food & Drink' } })).toBe(false);
+      expect(isMeta({ ...meta, places: { ...places, groups: ['Food & Drink', 2] } })).toBe(false);
+    });
   });
 
   it('rejects a bbox that is not four numbers', () => {
@@ -140,5 +176,61 @@ describe('isSearchRows', () => {
     expect(isSearchRows([[...row.slice(0, 3), '-122.4', row[4]]])).toBe(false);
     expect(isSearchRows([[...row.slice(0, 4), null]])).toBe(false);
     expect(isSearchRows([row, ['only a label']])).toBe(false);
+  });
+});
+
+describe('isPlaceRows', () => {
+  const full = [-122.4192, 37.7568, 0, 'Foreign Cinema', 'Restaurant', '2534 Mission St, San Francisco', '+14156247559', 'https://x.com'];
+  const bare = [-122.41, 37.76, 4, 'Plain Place', null, null, null, null];
+
+  it('accepts a list of [lon, lat, group, name, category, address, phone, website] rows, and an empty list', () => {
+    expect(isPlaceRows([full, bare])).toBe(true);
+    expect(isPlaceRows([])).toBe(true);
+  });
+
+  it('accepts every group from 0 to 4', () => {
+    for (const group of [0, 1, 2, 3, 4]) expect(isPlaceRows([[-122.4, 37.7, group, 'A', null, null, null, null]]), String(group)).toBe(true);
+  });
+
+  it('rejects what is not a list', () => {
+    expect(isPlaceRows({ rows: [full] })).toBe(false);
+    expect(isPlaceRows(null)).toBe(false);
+    expect(isPlaceRows('places')).toBe(false);
+  });
+
+  it('rejects a row that is not eight values', () => {
+    expect(isPlaceRows([full.slice(0, 7)])).toBe(false);
+    expect(isPlaceRows([[...full, 'extra']])).toBe(false);
+    expect(isPlaceRows([[]])).toBe(false);
+    expect(isPlaceRows([{ name: 'A' }])).toBe(false);
+    expect(isPlaceRows([full, ['only a name']])).toBe(false);
+  });
+
+  it('rejects a group outside 0 to 4, or one that is not a whole number', () => {
+    for (const group of [5, -1, 1.5, '0', null, Number.NaN]) {
+      expect(isPlaceRows([[-122.4, 37.7, group, 'A', null, null, null, null]]), String(group)).toBe(false);
+    }
+  });
+
+  it('rejects a name that is not a string', () => {
+    for (const name of [7, null, undefined, ['A']]) {
+      expect(isPlaceRows([[-122.4, 37.7, 0, name, null, null, null, null]]), String(name)).toBe(false);
+    }
+  });
+
+  it('rejects a point that is not two numbers', () => {
+    expect(isPlaceRows([['-122.4', 37.7, ...full.slice(2)]])).toBe(false);
+    expect(isPlaceRows([[-122.4, null, ...full.slice(2)]])).toBe(false);
+    expect(isPlaceRows([[Number.NaN, 37.7, ...full.slice(2)]])).toBe(false);
+  });
+
+  it('rejects a category, address, phone or website that is neither text nor null', () => {
+    for (const index of [4, 5, 6, 7]) {
+      for (const bad of [7, false, ['x'], undefined]) {
+        const row = [...full];
+        row[index] = bad as never;
+        expect(isPlaceRows([row]), `${index} ${String(bad)}`).toBe(false);
+      }
+    }
   });
 });

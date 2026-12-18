@@ -5,13 +5,17 @@ import { Footer } from './components/Footer';
 import { Legend } from './components/Legend';
 import { MapView, type FocusBounds } from './components/MapView';
 import { NeighborhoodPicker } from './components/NeighborhoodPicker';
+import { PlaceCard } from './components/PlaceCard';
+import { PlaceChips } from './components/PlaceChips';
 import { TurnoverStrip } from './components/TurnoverStrip';
 import { YearSlider } from './components/YearSlider';
 import type { Bundle } from './data/load';
 import type { Selection, Tenant } from './data/types';
 import { useBundle } from './data/useBundle';
+import { usePlaces } from './data/usePlaces';
 import { useSearchIndex } from './data/useSearchIndex';
 import { useTimelines } from './data/useTimelines';
+import { PLACE_GROUPS, placeStacks, stackOf, type PlaceSelection } from './lib/places';
 import { turnoverFromNeighborhoods, turnoverSummary } from './lib/turnover';
 import { usePlayback } from './lib/usePlayback';
 import { initialYear } from './lib/years';
@@ -50,10 +54,64 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
   const [storefrontOnly, setStorefrontOnly] = useState(true);
   // The invitation to click stays until the first building has been picked, then never returns.
   const [everSelected, setEverSelected] = useState(false);
+  // The Overture places: the dots ignore the year and the storefront switch. They start on, with every group shown. A
+  // place and a building are never selected together.
+  const [placesOn, setPlacesOn] = useState(true);
+  const [placeGroup, setPlaceGroup] = useState<number | null>(null);
+  const [selectedPlace, setSelectedPlace] = useState<PlaceSelection | null>(null);
+  const places = usePlaces(meta.places, placesOn);
+  const placeRows = places.rows;
+  // Anything that selects a building, or nothing, closes the place: a click on a building or on empty ground, and
+  // the address search.
   const handleSelect = useCallback((next: Selection | null) => {
     setSelection(next);
+    setSelectedPlace(null);
     if (next !== null) setEverSelected(true);
   }, []);
+  // A place closes the building. No place leaves the building as it is.
+  const handleSelectPlace = useCallback((next: PlaceSelection | null) => {
+    setSelectedPlace(next);
+    if (next !== null) setSelection(null);
+  }, []);
+  // Switched off, the dots and the ring are gone, and the card with them.
+  const handlePlacesOnChange = useCallback((next: boolean) => {
+    setPlacesOn(next);
+    if (!next) setSelectedPlace(null);
+  }, []);
+  // A place of another group than the one chosen has no dot on the map any more, so its card closes too.
+  const handlePlaceGroupChange = useCallback(
+    (next: number | null) => {
+      setPlaceGroup(next);
+      setSelectedPlace((current) => (current !== null && next !== null && placeRows?.[current.i]?.[2] !== next ? null : current));
+    },
+    [placeRows],
+  );
+  // The card needs the row, so it waits for the places to arrive; a place the rows do not have shows no card.
+  const placeRow = selectedPlace === null ? undefined : placeRows?.[selectedPlace.i];
+  // Overture puts many businesses of a building on one point, where the map can show and click only one of them. The
+  // rows that share a point are found once per file, and the card steps through those of the chosen group.
+  const stacks = useMemo(() => (placeRows ? placeStacks(placeRows) : null), [placeRows]);
+  const placeStack = useMemo(() => {
+    if (selectedPlace === null || !placeRows || !stacks) return null;
+    const indices = stackOf(stacks, placeRows, selectedPlace.i, placeGroup);
+    const position = indices.indexOf(selectedPlace.i);
+    return position === -1 ? null : { position: position + 1, count: indices.length };
+  }, [selectedPlace, placeRows, stacks, placeGroup]);
+  // The next or the previous place of the spot, wrapping at the ends. It is the same point, so only the row index
+  // changes: the map moves its ring and leaves the camera where it is.
+  const handlePlaceStep = useCallback(
+    (delta: 1 | -1) => {
+      setSelectedPlace((current) => {
+        if (current === null || !placeRows || !stacks) return current;
+        const indices = stackOf(stacks, placeRows, current.i, placeGroup);
+        const position = indices.indexOf(current.i);
+        if (position === -1 || indices.length < 2) return current;
+        const neighbour = indices[(position + delta + indices.length) % indices.length];
+        return neighbour === undefined ? current : { ...current, i: neighbour };
+      });
+    },
+    [placeRows, stacks, placeGroup],
+  );
   // The picker scopes the strip and the summary to one neighborhood (a slug), or to the whole city (null). It never
   // follows the selection: a building found elsewhere leaves the scope as it is.
   const [scope, setScope] = useState<string | null>(null);
@@ -96,6 +154,9 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
         selection={selection}
         onSelect={handleSelect}
         focusBounds={focusBounds}
+        places={{ rows: places.rows, group: placeGroup, visible: placesOn }}
+        selectedPlace={selectedPlace}
+        onSelectPlace={handleSelectPlace}
       />
       <h1 className="app-title">What Changed Here</h1>
       <div className="top-left">
@@ -113,6 +174,17 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
           </p>
         )}
       </div>
+      {meta.places !== undefined && (
+        <PlaceChips
+          groups={PLACE_GROUPS}
+          activeGroup={placeGroup}
+          onGroupChange={handlePlaceGroupChange}
+          visible={placesOn}
+          onVisibleChange={handlePlacesOnChange}
+          status={places.status === 'idle' ? 'loading' : places.status}
+          onRetry={places.retry}
+        />
+      )}
       <Legend
         year={year}
         area={meta.area}
@@ -133,6 +205,17 @@ function Loaded({ bundle: { meta, neighborhoods } }: { bundle: Bundle }) {
             storefrontOnly={storefrontOnly}
             onShowAll={() => setStorefrontOnly(false)}
             onClose={() => setSelection(null)}
+          />
+        )}
+        {selectedPlace !== null && placeRow !== undefined && (
+          <PlaceCard
+            // One card for all the places of a spot, so the button that was pressed keeps the focus while stepping.
+            key={`${selectedPlace.cx},${selectedPlace.cy}`}
+            row={placeRow}
+            release={meta.overture_release}
+            stack={placeStack}
+            onStep={handlePlaceStep}
+            onClose={() => setSelectedPlace(null)}
           />
         )}
         <div className="bottom-bar">

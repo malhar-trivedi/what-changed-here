@@ -2,13 +2,15 @@
 
     python scripts/bundle.py --db build/work.duckdb --out build/bundle \\
         --as-of 2026-12-14 --overture-release 2026-11-18.0 \\
-        --addresses data/mission_addresses.parquet [--area mission|san-francisco]
+        --addresses data/mission_addresses.parquet --places data/mission_places.parquet \\
+        [--area mission|san-francisco]
 
 `--area` (default mission) is the area scripts/join.py was run for; it names the area in meta.json.
 
 Writes the whole-city layout of docs/bundle-contract.md into the output directory: meta.json,
-neighborhoods.json, timelines/<slug>.json (one file per neighborhood), search.json,
-buildings.geojsonl (the input of `make tiles`, which builds buildings.pmtiles from it) and
+neighborhoods.json, timelines/<slug>.json (one file per neighborhood), search.json, places.json
+(the Overture places as map dots, from the `--places` parquet file; scripts/places.py has the
+rules), buildings.geojsonl (the input of `make tiles`, which builds buildings.pmtiles from it) and
 bridge.csv. The old buildings.geojson and timelines.json are no longer written, and a copy left
 by an earlier run is deleted, as is a buildings.pmtiles that no longer matches the new
 buildings.geojsonl. The layout rules (slugs, neighborhoods, search labels, summaries) are in
@@ -16,8 +18,11 @@ scripts/layout.py.
 
 The output depends only on the database, the addresses file and the arguments, so repeated runs
 give identical bytes. Without the addresses file bridge.csv is still written, with an empty
-address_check column (scripts/address_check.py). The run fails, writing nothing, when two
-neighborhood names share a slug or when a building's tenants have no neighborhood name.
+address_check column (scripts/address_check.py). Without `--places` there is no places.json and
+no `places` entry in meta.json (a bundle without places has no places layer in the app); a
+places.json left by an earlier run is deleted. The run fails, writing nothing, when two
+neighborhood names share a slug, when a building's tenants have no neighborhood name or when the
+`--places` file is missing.
 """
 import argparse
 import csv
@@ -36,6 +41,7 @@ from layout import (
     bbox_center, building_neighborhood, geometry_bbox, merge_bboxes, neighborhood_summaries,
     search_rows, slug_table, tile_feature,
 )
+from places import GROUP_LABELS, MIN_CONFIDENCE, place_rows
 
 FIRST_YEAR = 2014
 CLOSED_UNKNOWN = "closed_unknown"
@@ -44,8 +50,10 @@ BRIDGE_COLUMNS = ["uniqueid", "building_gers_id", "place_gers_id", "match_method
 PUBLIC_TENANT_KEYS = ("name", "address", "start", "end", "status", "category", "type", "place",
                       "storefront", "place_status")
 TILES = {"file": "buildings.pmtiles", "layer": "buildings", "minzoom": 11, "maxzoom": 16}
-# Files of earlier layouts and of the tiles built from an earlier buildings.geojsonl.
-STALE_FILES = ("buildings.geojson", "timelines.json", TILES["file"])
+PLACES_FILE = "places.json"
+# Files of earlier layouts and of the tiles built from an earlier buildings.geojsonl, and the
+# places file of an earlier run (written again below when this run has places).
+STALE_FILES = ("buildings.geojson", "timelines.json", TILES["file"], PLACES_FILE)
 
 
 def tenant_sort_key(tenant):
@@ -161,11 +169,15 @@ def building_records(by_building, geometries):
     return records
 
 
-def build(db_path, out_dir, as_of, overture_release, addresses=None, *, area):
+def build(db_path, out_dir, as_of, overture_release, addresses=None, *, area, places=None):
     """Write the bundle files into `out_dir` for `area`. Returns the meta dict.
 
     `addresses` is the Overture addresses parquet file for the address check. When it is None or
     the file does not exist, the address_check column of bridge.csv is empty.
+
+    `places` is the Overture places parquet file of the area, the source of places.json. When it
+    is None the bundle has no places.json and no `places` entry in meta.json; a path that does
+    not exist is a FileNotFoundError (nothing is written).
     """
     out_dir = Path(out_dir)
     last_year = as_of.year
@@ -186,6 +198,7 @@ def build(db_path, out_dir, as_of, overture_release, addresses=None, *, area):
     if not by_building:
         raise ValueError("no registry row matched a building: there is no bundle to write")
     records = building_records(by_building, geometries)
+    place_table = None if places is None else place_rows(places)
     slugs = slug_table(record["neighborhood"] for record in records)
 
     features, summary_records, search_buildings = [], [], []
@@ -218,6 +231,9 @@ def build(db_path, out_dir, as_of, overture_release, addresses=None, *, area):
         "tiles": dict(TILES),
         "neighborhood_count": len(summaries),
     }
+    if place_table is not None:
+        meta["places"] = {"file": PLACES_FILE, "count": len(place_table),
+                          "min_confidence": MIN_CONFIDENCE, "groups": list(GROUP_LABELS)}
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for name in STALE_FILES:
@@ -234,6 +250,9 @@ def build(db_path, out_dir, as_of, overture_release, addresses=None, *, area):
     write_text(out_dir / "search.json",
                one_entry_per_line((to_json(row) for row in search_rows(search_buildings)),
                                   "[", "]"))
+    if place_table is not None:
+        write_text(out_dir / PLACES_FILE,
+                   one_entry_per_line((to_json(row) for row in place_table), "[", "]"))
     write_text(out_dir / "buildings.geojsonl", "".join(f"{feature}\n" for feature in features))
     with open(out_dir / "bridge.csv", "w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, lineterminator="\n")
@@ -252,14 +271,17 @@ def main(argv=None):
     parser.add_argument("--area", choices=list(AREAS), default=DEFAULT_AREA)
     parser.add_argument("--addresses", type=Path,
                         help="Overture addresses parquet file for the address check of bridge.csv")
+    parser.add_argument("--places", type=Path,
+                        help="Overture places parquet file of the area, for places.json; "
+                             "without it the bundle has no places layer")
     args = parser.parse_args(argv)
     if args.addresses is not None and not args.addresses.exists():
         print(f"{args.addresses} not found: address_check is left empty in bridge.csv",
               file=sys.stderr)
     try:
         build(args.db, args.out, args.as_of, args.overture_release, args.addresses,
-              area=get_area(args.area))
-    except ValueError as error:
+              area=get_area(args.area), places=args.places)
+    except (ValueError, FileNotFoundError) as error:
         print(f"bundle.py: {error}", file=sys.stderr)
         return 1
     return 0

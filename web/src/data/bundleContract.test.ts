@@ -2,6 +2,7 @@ import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contractViolations, readBundleDir } from '../test/bundleContract';
+import type { PlaceRow } from '../lib/places';
 import type { BuildingFeature, Meta, Neighborhood, Tenant, Timelines } from './types';
 
 // Rules that hold for ANY bundle that follows docs/bundle-contract.md (Layout, M4: whole city), sample or real.
@@ -43,6 +44,8 @@ type Bundle = {
   timelines: Record<string, Timelines>;
   search: [string, string, string, number, number][];
   buildings: BuildingFeature[];
+  /** places.json: a bundle has it exactly when `meta.places` says so. */
+  places?: PlaceRow[];
 };
 
 const tenant = (overrides: Partial<Tenant>): Tenant => ({
@@ -126,6 +129,23 @@ function validBundle(): Bundle {
       },
     ],
   };
+}
+
+const PLACE_GROUP_NAMES = ['Food & Drink', 'Shopping', 'Arts & Sights', 'Parks & Recreation', 'Everything else'];
+
+/** The rows of a valid places.json: sorted by group, then name (case-insensitive), lon, lat. */
+const validPlaces = (): PlaceRow[] => [
+  [-122.4192, 37.7568, 0, 'Foreign Cinema', 'Indian Restaurant', '2534 Mission St, San Francisco', '+14156247559', 'https://x.example.com'],
+  [-122.4191, 37.7569, 0, 'zeta bar', null, null, null, null],
+  [-122.4141, 37.7623, 1, 'Corner Store', 'Convenience Store', null, '+442071234567', 'x.example.com/a'],
+  [-122.4141, 37.7624, 3, 'Dolores Park', 'Park', '19th St, San Francisco', null, null],
+];
+
+/** Adds places.json and meta.places to a bundle, as a bundle that has places is. */
+function withPlaces(bundle: Bundle, rows: PlaceRow[] = validPlaces()): Bundle {
+  bundle.places = rows;
+  bundle.meta.places = { file: 'places.json', count: rows.length, min_confidence: 0.6, groups: [...PLACE_GROUP_NAMES] };
+  return bundle;
 }
 
 /** The violations after `mutate` has broken a copy of the valid bundle; `withoutBuildings` is the bundle as served. */
@@ -504,6 +524,127 @@ describe('contractViolations', () => {
       expect(violationsAfter((b) => (b.timelines['alpha-hill']!.b1![1]!.place_status = 'open'))).toContainEqual(
         expect.stringContaining('b1[1]: place_status open but no place'),
       );
+    });
+  });
+
+  describe('places.json', () => {
+    const placesViolationsAfter = (mutate: (bundle: Bundle) => void): string[] =>
+      violationsAfter((b) => {
+        withPlaces(b);
+        mutate(b);
+      });
+    /** The violations after the rows of places.json have been replaced; meta.places.count follows. */
+    const afterRows = (change: (rows: PlaceRow[]) => PlaceRow[]): string[] =>
+      placesViolationsAfter((b) => {
+        b.places = change(b.places!);
+        b.meta.places!.count = b.places.length;
+      });
+    const row = (overrides: Partial<Record<number, unknown>> = {}): PlaceRow =>
+      Object.assign([-122.4, 37.75, 4, 'Plain Place', null, null, null, null], overrides) as PlaceRow;
+
+    it('accepts a bundle with places, and a bundle without (the bundle of M4 and before)', () => {
+      expect(placesViolationsAfter(() => {})).toEqual([]);
+      expect(violationsAfter(() => {})).toEqual([]);
+    });
+
+    it('accepts an empty places.json whose count is 0', () => {
+      expect(afterRows(() => [])).toEqual([]);
+    });
+
+    it('checks places.json even without the building features', () => {
+      expect(
+        violationsAfter((b) => withPlaces(b, [row({ 3: ' padded ' })]), { withoutBuildings: true }),
+      ).toContainEqual(expect.stringContaining('name'));
+    });
+
+    it('rejects meta.places without a places.json, and a places.json without meta.places', () => {
+      expect(placesViolationsAfter((b) => delete b.places)).toContainEqual(expect.stringContaining('places.json'));
+      expect(placesViolationsAfter((b) => delete b.meta.places)).toContainEqual(expect.stringContaining('meta.places'));
+    });
+
+    it('rejects a file that does not have the shape of rows, naming it', () => {
+      expect(placesViolationsAfter((b) => ((b as { places: unknown }).places = { rows: [] }))).toContainEqual(
+        expect.stringContaining('places.json does not have the expected shape'),
+      );
+      expect(afterRows((rows) => [...rows, ['only a name'] as unknown as PlaceRow])).toContainEqual(
+        expect.stringContaining('places.json does not have the expected shape'),
+      );
+      expect(afterRows(() => [row({ 2: 5 })])).toContainEqual(expect.stringContaining('places.json does not have the expected shape'));
+    });
+
+    it('rejects a meta.places entry that is not the one of the contract', () => {
+      expect(placesViolationsAfter((b) => (b.meta.places!.file = 'poi.json'))).toContainEqual(expect.stringContaining('meta.places file'));
+      expect(placesViolationsAfter((b) => (b.meta.places!.count = 5))).toContainEqual(expect.stringContaining('meta.places count'));
+      expect(placesViolationsAfter((b) => (b.meta.places!.min_confidence = 0.5))).toContainEqual(
+        expect.stringContaining('min_confidence'),
+      );
+      expect(placesViolationsAfter((b) => (b.meta.places!.groups = [...PLACE_GROUP_NAMES].reverse()))).toContainEqual(
+        expect.stringContaining('meta.places groups'),
+      );
+      expect(placesViolationsAfter((b) => (b.meta.places!.groups = PLACE_GROUP_NAMES.slice(0, 4)))).toContainEqual(
+        expect.stringContaining('meta.places groups'),
+      );
+    });
+
+    it('rejects rows that are not sorted by group, then name without regard to case, then lon, then lat', () => {
+      const [first, second, third, fourth] = validPlaces() as [PlaceRow, PlaceRow, PlaceRow, PlaceRow];
+      expect(afterRows(() => [fourth, first, second, third])).toContainEqual(expect.stringContaining('not sorted'));
+      expect(afterRows(() => [second, first, third, fourth])).toContainEqual(expect.stringContaining('not sorted'));
+      expect(afterRows(() => [row({ 2: 1, 3: 'b' }), row({ 2: 1, 3: 'A' })])).toContainEqual(expect.stringContaining('not sorted'));
+      expect(afterRows(() => [row({ 2: 1, 3: 'a', 0: -122.3 }), row({ 2: 1, 3: 'A', 0: -122.4 })])).toContainEqual(
+        expect.stringContaining('not sorted'),
+      );
+      expect(afterRows(() => [row({ 2: 1, 3: 'a', 1: 37.8 }), row({ 2: 1, 3: 'A', 1: 37.7 })])).toContainEqual(
+        expect.stringContaining('not sorted'),
+      );
+    });
+
+    it('accepts two rows that are alike in every sorted field: the Overture id, which breaks the tie, is not written', () => {
+      expect(afterRows(() => [row({ 3: 'Twin' }), row({ 3: 'Twin', 4: 'Cafe' })])).toEqual([]);
+    });
+
+    it('rejects a point with more than 6 decimals', () => {
+      expect(afterRows(() => [row({ 0: -122.4000001 })])).toContainEqual(expect.stringContaining('6 decimals'));
+      expect(afterRows(() => [row({ 1: 37.7500001 })])).toContainEqual(expect.stringContaining('6 decimals'));
+      expect(afterRows(() => [row({ 0: -122.123456, 1: 37.1 })])).toEqual([]);
+    });
+
+    it('rejects a name that is blank or not trimmed', () => {
+      expect(afterRows(() => [row({ 3: '' })])).toContainEqual(expect.stringContaining('name'));
+      expect(afterRows(() => [row({ 3: '   ' })])).toContainEqual(expect.stringContaining('name'));
+      expect(afterRows(() => [row({ 3: ' Padded' })])).toContainEqual(expect.stringContaining('name'));
+      expect(afterRows(() => [row({ 3: 'Padded ' })])).toContainEqual(expect.stringContaining('name'));
+    });
+
+    it('rejects a category that is not words of capitalized letters (the Overture code with spaces), or is empty', () => {
+      expect(afterRows(() => [row({ 4: 'indian_restaurant' })])).toContainEqual(expect.stringContaining('category'));
+      expect(afterRows(() => [row({ 4: 'Indian restaurant' })])).toContainEqual(expect.stringContaining('category'));
+      expect(afterRows(() => [row({ 4: '' })])).toContainEqual(expect.stringContaining('category'));
+      expect(afterRows(() => [row({ 4: 'Indian Restaurant' })])).toEqual([]);
+      expect(afterRows(() => [row({ 4: 'Atm' })])).toEqual([]);
+    });
+
+    it('rejects an address, a website or a phone that is empty or not trimmed: null says there is none', () => {
+      expect(afterRows(() => [row({ 5: '' })])).toContainEqual(expect.stringContaining('address'));
+      expect(afterRows(() => [row({ 5: ' 1 A St' })])).toContainEqual(expect.stringContaining('address'));
+      expect(afterRows(() => [row({ 7: '' })])).toContainEqual(expect.stringContaining('website'));
+      expect(afterRows(() => [row({ 7: 'x.com ' })])).toContainEqual(expect.stringContaining('website'));
+      expect(afterRows(() => [row({ 6: '' })])).toContainEqual(expect.stringContaining('phone'));
+    });
+
+    it('accepts a website that is not a web address: it is the text Overture has, and the app decides what to link', () => {
+      expect(afterRows(() => [row({ 7: 'javascript:alert(1)' })])).toEqual([]);
+    });
+
+    it('accepts a phone in any format Overture has: the real city data has (415) 681-1312, 415-771-1400 and +1311', () => {
+      for (const phone of ['+14156247559', '+442071234567', '(415) 624-7559', '415-771-1400', '+1311']) {
+        expect(afterRows(() => [row({ 6: phone })])).toEqual([]);
+      }
+    });
+
+    it('rejects a phone that is not trimmed text: null says there is none', () => {
+      expect(afterRows(() => [row({ 6: ' +14156247559' })])).toContainEqual(expect.stringContaining('phone'));
+      expect(afterRows(() => [row({ 6: '   ' })])).toContainEqual(expect.stringContaining('phone'));
     });
   });
 

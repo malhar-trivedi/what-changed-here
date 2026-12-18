@@ -1,5 +1,5 @@
-import { BundleLoadError, loadBundle, loadMeta, loadNeighborhoods, loadSearchIndex, loadTimelines } from './load';
-import type { Meta, Neighborhood, Tenant } from './types';
+import { BundleLoadError, loadBundle, loadMeta, loadNeighborhoods, loadPlaces, loadSearchIndex, loadTimelines } from './load';
+import type { Meta, Neighborhood, PlacesInfo, Tenant } from './types';
 
 const meta: Meta = {
   area: 'san-francisco',
@@ -190,6 +190,52 @@ describe('loadSearchIndex', () => {
     await expect(loadSearchIndex()).rejects.toMatchObject({ file: 'search.json', message: expect.stringContaining('HTTP 500') });
     stubFetch(() => respond([['only a label']]));
     await expect(loadSearchIndex()).rejects.toMatchObject({ file: 'search.json' });
+  });
+});
+
+describe('loadPlaces', () => {
+  const info: PlacesInfo = {
+    file: 'places.json',
+    count: 1,
+    min_confidence: 0.6,
+    groups: ['Food & Drink', 'Shopping', 'Arts & Sights', 'Parks & Recreation', 'Everything else'],
+  };
+  const rows = [[-122.4192, 37.7568, 0, 'Foreign Cinema', 'Restaurant', '2534 Mission St, San Francisco', '+14156247559', 'https://x.com']];
+
+  it('loads the file meta.places names, from the data folder', async () => {
+    const fetchMock = stubFetch(() => respond(rows));
+    await expect(loadPlaces(info)).resolves.toEqual(rows);
+    expect(fetchMock).toHaveBeenCalledWith(`${import.meta.env.BASE_URL}data/places.json`);
+  });
+
+  it('asks for whatever file name meta.places gives', async () => {
+    const fetchMock = stubFetch(() => respond(rows));
+    await loadPlaces({ ...info, file: 'places-2026.json' });
+    expect(fetchMock).toHaveBeenCalledWith(`${import.meta.env.BASE_URL}data/places-2026.json`);
+  });
+
+  it('follows the configured base url', async () => {
+    vi.stubEnv('BASE_URL', '/changed/');
+    const fetchMock = stubFetch(() => respond(rows));
+    await loadPlaces(info);
+    expect(fetchMock).toHaveBeenCalledWith('/changed/data/places.json');
+  });
+
+  it('accepts an empty list of places', async () => {
+    stubFetch(() => respond([]));
+    await expect(loadPlaces(info)).resolves.toEqual([]);
+  });
+
+  it('names the file in a failed request, an HTTP error, a body that is not JSON and a format error', async () => {
+    stubFetch(() => Promise.reject(new TypeError('offline')));
+    await expect(loadPlaces(info)).rejects.toBeInstanceOf(BundleLoadError);
+    await expect(loadPlaces(info)).rejects.toMatchObject({ file: 'places.json', message: expect.stringContaining('the request failed') });
+    stubFetch(() => respond('', { status: 500 }));
+    await expect(loadPlaces(info)).rejects.toMatchObject({ file: 'places.json', message: expect.stringContaining('HTTP 500') });
+    stubFetch(() => respond('<html>'));
+    await expect(loadPlaces(info)).rejects.toMatchObject({ file: 'places.json', message: expect.stringContaining('not valid JSON') });
+    stubFetch(() => respond([['only a name']]));
+    await expect(loadPlaces(info)).rejects.toMatchObject({ file: 'places.json', message: expect.stringContaining('expected format') });
   });
 });
 
