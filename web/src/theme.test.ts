@@ -434,6 +434,42 @@ describe('place chips and the place card', () => {
     });
   });
 
+  describe('the stepper through the places at one spot', () => {
+    const stepper = declarations(css, '.place-card-stepper');
+    const step = declarations(css, '.place-card-step');
+    const stack = declarations(css, '.place-card-stack');
+
+    it('is a row under the header that never shrinks and does not scroll away with the body: the buttons and the count side by side', () => {
+      expect(stepper).toMatch(/flex:\s*none/);
+      expect(stepper).toMatch(/display:\s*flex/);
+      expect(stepper).toMatch(/align-items:\s*center/);
+      expect(stepper).toMatch(/justify-content:\s*space-between/);
+      expect(stepper).toMatch(/border-bottom:\s*1px solid var\(--line\)/);
+    });
+
+    it('sits before the scrolling body in the stylesheet, as it does in the card', () => {
+      expect(css.indexOf('.place-card-stepper {')).toBeGreaterThan(css.indexOf('.place-card-header {'));
+      expect(css.indexOf('.place-card-stepper {')).toBeLessThan(css.indexOf('.place-card-body {'));
+    });
+
+    it('gives each button a hit area of at least 24 px, in the ink color, with the hover of the close button', () => {
+      expect(px(step, 'width')).toBeGreaterThanOrEqual(24);
+      expect(px(step, 'height')).toBeGreaterThanOrEqual(24);
+      expect(step).toMatch(/color:\s*var\(--ink\)/);
+      expect(step).toMatch(/cursor:\s*pointer/);
+      expect(declarations(css, '.place-card-step:hover')).toMatch(/background:\s*var\(--line\)/);
+    });
+
+    it('mutes the count and keeps it on one line', () => {
+      expect(stack).toMatch(/color:\s*var\(--muted\)/);
+      expect(stack).toMatch(/white-space:\s*nowrap/);
+    });
+
+    it('takes its colors from the theme tokens and has none of its own', () => {
+      for (const rule of [stepper, step, stack, declarations(css, '.place-card-step:hover')]) expect(rule).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(/i);
+    });
+  });
+
   it('adds nothing to the phone blocks', () => {
     expect(phone.length).toBeGreaterThan(0);
     expect(phone).not.toMatch(/place-/);

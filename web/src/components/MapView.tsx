@@ -117,6 +117,8 @@ export function MapView({
   const readyMap = useRef<MapLibreMap | null>(null);
   /** Whether the places source and layers are on the current map. */
   const placesOnMap = useRef(false);
+  /** The point (`cx,cy`) the camera was last sent to for the selected place; null while no place is selected. */
+  const flownPoint = useRef<string | null>(null);
   /** Newest props, so the long-lived map callbacks never act on stale ones. */
   const latest = useRef({ year, storefrontOnly, selection, onSelect, focusBounds, places, selectedPlace, onSelectPlace });
   const selectedId = selection?.id ?? null;
@@ -183,7 +185,10 @@ export function MapView({
       readyMap.current = map;
       // A building or a place picked while the style was still loading has had no flight yet.
       if (current) flyTo(map, current);
-      else if (currentPlace) flyTo(map, currentPlace);
+      else if (currentPlace) {
+        flyTo(map, currentPlace);
+        flownPoint.current = `${currentPlace.cx},${currentPlace.cy}`;
+      }
       // MapLibre opens a compact credit when the basemap's credit arrives, and folds it at the first drag. Open, its
       // text is 350 px wide and would run under the place chips, so it is folded now into its (i) button, as it is
       // after a drag; one click on the button opens it. The method is a private name of MapLibre, and `fire` has no
@@ -311,6 +316,7 @@ export function MapView({
     return () => {
       disposed = true;
       placesOnMap.current = false;
+      flownPoint.current = null;
       readyMap.current = null;
       mapRef.current = null;
       map.remove();
@@ -368,11 +374,19 @@ export function MapView({
   }, [selectedId]);
 
   // The same for a place: whenever another place becomes the selection the camera follows, clear of the card. The same
-  // place set again, or the selection cleared, leaves the camera where it is.
+  // place set again, or the selection cleared, leaves the camera where it is. So does a step to another place at the
+  // very point that was flown to (the card goes through the places of one spot): only the ring moves.
   useEffect(() => {
     const map = readyMap.current;
     const current = latest.current.selectedPlace;
-    if (map && current) flyTo(map, current);
+    if (!current) {
+      flownPoint.current = null;
+      return;
+    }
+    const point = `${current.cx},${current.cy}`;
+    if (!map || point === flownPoint.current) return;
+    flyTo(map, current);
+    flownPoint.current = point;
   }, [selectedPlaceIndex]);
 
   // Each new request fits the area in view. Nothing is fitted for a request already handled, or for none.

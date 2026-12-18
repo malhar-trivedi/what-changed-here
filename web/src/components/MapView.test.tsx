@@ -1402,6 +1402,34 @@ describe('MapView', () => {
         expect(map.easeTo).toHaveBeenCalledTimes(1);
       });
 
+      it('does not fly again when the selection steps to another place at the same point: the ring moves, the camera stays', () => {
+        const { map, update } = loaded();
+        update({ selectedPlace: placeAt(1) });
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+        // The details card steps through the places of one spot: another row, the very same point.
+        const sameSpot = (i: number) => ({ i, cx: rows[1]![0], cy: rows[1]![1] });
+        update({ selectedPlace: sameSpot(2) });
+        update({ selectedPlace: sameSpot(0) });
+        update({ selectedPlace: sameSpot(1) });
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+        expect(map.setFilter).toHaveBeenLastCalledWith('places-selected', selectedPlaceFilter(1));
+        update({ selectedPlace: sameSpot(2) });
+        expect(map.setFilter).toHaveBeenLastCalledWith('places-selected', selectedPlaceFilter(2));
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+      });
+
+      it('flies to another spot after stepping, and again to the first spot when it is chosen once more', () => {
+        const { map, update } = loaded();
+        update({ selectedPlace: placeAt(1) });
+        update({ selectedPlace: { i: 2, cx: rows[1]![0], cy: rows[1]![1] } });
+        update({ selectedPlace: placeAt(0) });
+        expect(map.easeTo).toHaveBeenCalledTimes(2);
+        expect(map.easeTo).toHaveBeenLastCalledWith(expect.objectContaining({ center: [-122.42, 37.76] }));
+        update({ selectedPlace: placeAt(1) });
+        expect(map.easeTo).toHaveBeenCalledTimes(3);
+        expect(map.easeTo).toHaveBeenLastCalledWith(expect.objectContaining({ center: [-122.41, 37.77] }));
+      });
+
       it('does not move when the selection is cleared', () => {
         const { map, update } = loaded({ selectedPlace: placeAt(1) });
         map.easeTo.mockClear();
@@ -1432,6 +1460,15 @@ describe('MapView', () => {
         map.emit('load');
         expect(map.easeTo).toHaveBeenCalledTimes(1);
         expect(map.easeTo).toHaveBeenCalledWith(expect.objectContaining({ center: [-122.41, 37.77] }));
+      });
+
+      it('counts the flight made at load: a step to another place at that point does not fly again', () => {
+        const { map, update } = renderMap({ meta: placesMeta, places: placesProp(), onSelectPlace: vi.fn() });
+        update({ selectedPlace: placeAt(1) });
+        map.emit('load');
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
+        update({ selectedPlace: { i: 2, cx: rows[1]![0], cy: rows[1]![1] } });
+        expect(map.easeTo).toHaveBeenCalledTimes(1);
       });
 
       it('does not move at load when there is no place selected', () => {

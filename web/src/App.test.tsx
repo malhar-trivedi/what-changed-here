@@ -22,7 +22,7 @@ vi.mock('./components/MapView', () => ({
     onSelect: (selection: Selection | null) => void;
     focusBounds?: { bbox: Bbox; nonce: number } | null;
     places?: { rows: unknown[] | null; group: number | null; visible: boolean };
-    selectedPlace?: { i: number } | null;
+    selectedPlace?: PlaceSelection | null;
     onSelectPlace?: (place: PlaceSelection | null) => void;
   }) => (
     <div
@@ -39,6 +39,8 @@ vi.mock('./components/MapView', () => ({
       data-place-group={String(props.places?.group ?? '')}
       data-places-visible={String(props.places?.visible)}
       data-selected-place={props.selectedPlace?.i ?? ''}
+      data-selected-place-cx={props.selectedPlace?.cx ?? ''}
+      data-selected-place-cy={props.selectedPlace?.cy ?? ''}
     >
       <button onClick={() => props.onSelect(pickable.b1!)}>pick b1</button>
       <button onClick={() => props.onSelect(pickable.b2!)}>pick b2</button>
@@ -46,6 +48,12 @@ vi.mock('./components/MapView', () => ({
       <button onClick={() => props.onSelectPlace?.({ i: 1, cx: -122.4141, cy: 37.7623 })}>pick place 1</button>
       <button onClick={() => props.onSelectPlace?.({ i: 0, cx: -122.4192, cy: 37.7568 })}>pick place 0</button>
       <button onClick={() => props.onSelectPlace?.(null)}>clear place</button>
+      {/* A click on the dot of any row: what the real map reports for it, the row index and its point. */}
+      {(props.places?.rows ?? []).map((row, i) => (
+        <button key={i} onClick={() => props.onSelectPlace?.({ i, cx: (row as PlaceRow)[0], cy: (row as PlaceRow)[1] })}>
+          {`pick row ${i}`}
+        </button>
+      ))}
     </div>
   ),
 }));
@@ -167,6 +175,19 @@ const placeRows: PlaceRow[] = [
   [-122.4192, 37.7568, 0, 'Foreign Cinema', 'Restaurant', '2534 Mission St, San Francisco', '+14156247559', 'https://x.com'],
   [-122.4141, 37.7623, 3, 'Dolores Park', null, null, null, null],
 ];
+
+// Places that share a point, as Overture has them: four in one building (three groups), one alone, and one that is
+// 0.000001 degrees of longitude from that building, which is another spot.
+const stackRows: PlaceRow[] = [
+  [-122.4, 37.79, 0, 'Alpha Cafe', 'Cafe', '1 Market St', null, null],
+  [-122.4, 37.79, 1, 'Beta Books', null, null, null, null],
+  [-122.4, 37.79, 0, 'Gamma Bar', null, null, null, null],
+  [-122.4, 37.79, 4, 'Delta Office', null, null, null, null],
+  [-122.41, 37.76, 3, 'Lone Park', null, null, null, null],
+  [-122.400001, 37.79, 0, 'Next Door Cafe', null, null, null, null],
+];
+
+const stackMeta: Meta = { ...placesMeta, places: { ...placesMeta.places!, count: stackRows.length } };
 
 const files: Record<string, unknown> = {
   'meta.json': meta,
@@ -1388,6 +1409,249 @@ describe('App', () => {
         fireEvent.click(chipNamed('Shopping'));
         expect(mapOf()).toHaveAttribute('data-selected', 'b1');
         expect(panelOf()).toBeInTheDocument();
+      });
+
+      describe('the places at one spot', () => {
+        const withStacks = { overrides: { 'meta.json': stackMeta, 'places.json': stackRows } };
+        /** Picks the dot of a row on the stand-in map, once the places have arrived. */
+        const pickRow = async (index: number) => {
+          await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', String(stackRows.length)));
+          fireEvent.click(screen.getByText(`pick row ${index}`));
+        };
+        const heading = () => within(cardOf()).getByRole('heading', { level: 2 }).textContent;
+        const next = () => within(cardOf()).getByRole('button', { name: 'Next place at this spot' });
+        const previous = () => within(cardOf()).getByRole('button', { name: 'Previous place at this spot' });
+        const noStepper = () => {
+          expect(screen.queryByText(/at this spot/)).not.toBeInTheDocument();
+          expect(screen.queryByRole('button', { name: /place at this spot/ })).not.toBeInTheDocument();
+        };
+
+        it('says 1 of 4 for a place that shares its point with three others, from whichever of them is picked', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          expect(heading()).toBe('Alpha Cafe');
+          expect(within(cardOf()).getByText('1 of 4 at this spot')).toBeInTheDocument();
+          fireEvent.click(screen.getByText('pick row 2'));
+          expect(heading()).toBe('Gamma Bar');
+          expect(within(cardOf()).getByText('3 of 4 at this spot')).toBeInTheDocument();
+        });
+
+        it('shows the next place of the spot with Next, in index order', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          fireEvent.click(next());
+          expect(heading()).toBe('Beta Books');
+          expect(within(cardOf()).getByText('2 of 4 at this spot')).toBeInTheDocument();
+          fireEvent.click(next());
+          expect(heading()).toBe('Gamma Bar');
+          expect(within(cardOf()).getByText('3 of 4 at this spot')).toBeInTheDocument();
+          fireEvent.click(next());
+          expect(heading()).toBe('Delta Office');
+          expect(within(cardOf()).getByText('4 of 4 at this spot')).toBeInTheDocument();
+        });
+
+        it('wraps from the last place to the first with Next', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(3);
+          expect(within(cardOf()).getByText('4 of 4 at this spot')).toBeInTheDocument();
+          fireEvent.click(next());
+          expect(heading()).toBe('Alpha Cafe');
+          expect(within(cardOf()).getByText('1 of 4 at this spot')).toBeInTheDocument();
+        });
+
+        it('goes back with Previous, and wraps from the first place to the last', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(1);
+          fireEvent.click(previous());
+          expect(heading()).toBe('Alpha Cafe');
+          expect(within(cardOf()).getByText('1 of 4 at this spot')).toBeInTheDocument();
+          fireEvent.click(previous());
+          expect(heading()).toBe('Delta Office');
+          expect(within(cardOf()).getByText('4 of 4 at this spot')).toBeInTheDocument();
+          fireEvent.click(previous());
+          expect(heading()).toBe('Gamma Bar');
+        });
+
+        it('shows the details of each place it steps to, not those of the first', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          expect(within(cardOf()).getByText('1 Market St')).toBeInTheDocument();
+          expect(within(cardOf()).getByText('Food & Drink')).toBeInTheDocument();
+          fireEvent.click(next());
+          expect(within(cardOf()).queryByText('1 Market St')).not.toBeInTheDocument();
+          expect(within(cardOf()).getByText('Shopping')).toBeInTheDocument();
+          expect(within(cardOf()).queryByText('Food & Drink')).not.toBeInTheDocument();
+        });
+
+        it('rings the place that was stepped to: the map is told its row index', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          expect(mapOf()).toHaveAttribute('data-selected-place', '0');
+          fireEvent.click(next());
+          expect(mapOf()).toHaveAttribute('data-selected-place', '1');
+          fireEvent.click(previous());
+          fireEvent.click(previous());
+          expect(mapOf()).toHaveAttribute('data-selected-place', '3');
+        });
+
+        it('does not move the camera: the map keeps the very point it was given, in every step, wrap-around included', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          const point = [mapOf().getAttribute('data-selected-place-cx'), mapOf().getAttribute('data-selected-place-cy')];
+          expect(point).toEqual(['-122.4', '37.79']);
+          for (const step of [next, next, next, next, previous, previous]) {
+            fireEvent.click(step());
+            expect([mapOf().getAttribute('data-selected-place-cx'), mapOf().getAttribute('data-selected-place-cy')]).toEqual(point);
+          }
+        });
+
+        it('keeps the focus on the button that was pressed, so a keyboard user can step on', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          const button = next();
+          button.focus();
+          fireEvent.click(button);
+          expect(heading()).toBe('Beta Books');
+          expect(button).toBeInTheDocument();
+          expect(next()).toBe(button);
+          expect(button).toHaveFocus();
+        });
+
+        it('shows no stepper for a place that is alone at its point', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(4);
+          expect(heading()).toBe('Lone Park');
+          noStepper();
+        });
+
+        it('treats a place 0.000001 degrees away as another spot: no stepper for it, and it is not in the stack of its neighbours', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(5);
+          expect(heading()).toBe('Next Door Cafe');
+          noStepper();
+          fireEvent.click(screen.getByText('pick row 0'));
+          expect(within(cardOf()).getByText('1 of 4 at this spot')).toBeInTheDocument();
+          for (let step = 0; step < 4; step++) {
+            expect(heading()).not.toBe('Next Door Cafe');
+            fireEvent.click(next());
+          }
+        });
+
+        it('shows no stepper for a stack that has only one place', async () => {
+          stubData(withPlaces);
+          render(<App />);
+          await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', '2'));
+          fireEvent.click(screen.getByText('pick place 0'));
+          expect(heading()).toBe('Foreign Cinema');
+          noStepper();
+        });
+
+        it('keeps only the rows of the chosen group in the stack: 1 of 2 for Food & Drink, and 1 of 4 again for All', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          expect(within(cardOf()).getByText('1 of 4 at this spot')).toBeInTheDocument();
+          fireEvent.click(chipNamed('Food & Drink'));
+          expect(heading()).toBe('Alpha Cafe');
+          expect(within(cardOf()).getByText('1 of 2 at this spot')).toBeInTheDocument();
+          fireEvent.click(next());
+          expect(heading()).toBe('Gamma Bar');
+          expect(within(cardOf()).getByText('2 of 2 at this spot')).toBeInTheDocument();
+          fireEvent.click(next());
+          expect(heading()).toBe('Alpha Cafe');
+          fireEvent.click(previous());
+          expect(heading()).toBe('Gamma Bar');
+          fireEvent.click(chipNamed('All'));
+          expect(heading()).toBe('Gamma Bar');
+          expect(within(cardOf()).getByText('3 of 4 at this spot')).toBeInTheDocument();
+        });
+
+        it('shows no stepper under a group that holds the place alone at its point', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(1);
+          fireEvent.click(chipNamed('Shopping'));
+          expect(heading()).toBe('Beta Books');
+          noStepper();
+        });
+
+        it('only ever steps through the rows of the chosen group, for a place picked under that group', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await waitFor(() => expect(mapOf()).toHaveAttribute('data-place-rows', String(stackRows.length)));
+          fireEvent.click(chipNamed('Food & Drink'));
+          fireEvent.click(screen.getByText('pick row 2'));
+          const seen: (string | null)[] = [];
+          for (let step = 0; step < 4; step++) {
+            seen.push(heading());
+            fireEvent.click(next());
+          }
+          expect(seen).toEqual(['Gamma Bar', 'Alpha Cafe', 'Gamma Bar', 'Alpha Cafe']);
+        });
+
+        it('closes the card when a group chip excludes the place that was stepped to, and leaves the stack behind', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          fireEvent.click(next());
+          expect(heading()).toBe('Beta Books');
+          fireEvent.click(chipNamed('Food & Drink'));
+          noCard();
+          expect(mapOf()).toHaveAttribute('data-selected-place', '');
+        });
+
+        it('closes from the × button and from Escape after stepping, and the Places toggle closes it too', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          fireEvent.click(next());
+          fireEvent.click(within(cardOf()).getByRole('button', { name: 'Close' }));
+          noCard();
+          expect(mapOf()).toHaveAttribute('data-selected-place', '');
+          fireEvent.click(screen.getByText('pick row 1'));
+          fireEvent.click(next());
+          fireEvent.keyDown(document, { key: 'Escape' });
+          noCard();
+          fireEvent.click(screen.getByText('pick row 2'));
+          fireEvent.click(chipNamed('Places'));
+          noCard();
+        });
+
+        it('selecting a building after stepping clears the place, and picking the spot again starts from the place that was clicked', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          fireEvent.click(next());
+          await pick('pick b1');
+          noCard();
+          expect(panelOf()).toBeInTheDocument();
+          fireEvent.click(screen.getByText('pick row 2'));
+          expect(heading()).toBe('Gamma Bar');
+          expect(within(cardOf()).getByText('3 of 4 at this spot')).toBeInTheDocument();
+          expect(screen.queryByRole('complementary', { name: 'Building details' })).not.toBeInTheDocument();
+        });
+
+        it('moves to the stack of another spot with a click on it, and steps through that one', async () => {
+          stubData(withStacks);
+          render(<App />);
+          await pickRow(0);
+          fireEvent.click(next());
+          fireEvent.click(screen.getByText('pick row 4'));
+          expect(heading()).toBe('Lone Park');
+          noStepper();
+          fireEvent.click(screen.getByText('pick row 3'));
+          expect(within(cardOf()).getByText('4 of 4 at this spot')).toBeInTheDocument();
+        });
       });
     });
   });
