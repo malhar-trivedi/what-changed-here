@@ -2,7 +2,7 @@
 
 A map of San Francisco where a year slider (2014 to 2026) shows, building by building, which businesses were registered and which closed, built by joining the city's business registry to Overture Maps buildings and places.
 
-**Live site:** _the link goes here once it is deployed_ · **Repo:** this one · **Detailed notes:** [`docs/STATUS.md`](docs/STATUS.md)
+**Live site:** https://malhar-trivedi.github.io/what-changed-here/ · **Repo:** this one · **Detailed notes:** [`docs/STATUS.md`](docs/STATUS.md)
 
 ![The map at Oracle Park in 2020: buildings colored by what changed, Overture places as dots, and the businesses registered at the selected building on the right](docs/screenshot.jpg)
 
