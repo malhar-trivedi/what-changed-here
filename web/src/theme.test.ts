@@ -492,7 +492,7 @@ describe('credits', () => {
   const credits = declarations('.credits');
   const chip = declarations('.credits-chip');
   const card = declarations('.credits-card');
-  const rules = ['.credits', '.credits-chip', '.credits-line', '.credits-link', '.credits-toggle', '.credits-card', '.credits-download', '.credits-note'];
+  const rules = ['.credits', '.credits-chip', '.credits-line', '.credits-link', '.credits-toggle', '.credits-card'];
 
   it('is fixed at the bottom right corner of the screen, 8 px from both edges', () => {
     expect(credits).toMatch(/position:\s*fixed/);
@@ -549,7 +549,6 @@ describe('credits', () => {
     expect(declarations('.credits-link')).toMatch(/color:\s*inherit/);
     expect(declarations('.credits-link')).toMatch(/text-decoration:\s*underline/);
     expect(declarations('.credits-toggle')).toMatch(/color:\s*var\(--accent\)/);
-    expect(declarations('.credits-note')).toMatch(/color:\s*var\(--muted\)/);
   });
 
   it('keeps each source on one line, so a wrapped line never parts the © from its name', () => {

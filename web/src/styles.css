@@ -582,17 +582,6 @@ body,
   margin-bottom: 0;
 }
 
-.credits-card .credits-download {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-
-.credits-card .credits-note {
-  font-size: 12px;
-  color: var(--muted);
-}
-
 /* Slider panel at the bottom center; on narrow screens the building sheet stacks above it. */
 .bottom-stack {
   position: fixed;

@@ -12,8 +12,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-PUBLISHED = ["meta.json", "neighborhoods.json", "search.json", "places.json", "buildings.pmtiles",
-             "bridge.csv"]
+PUBLISHED = ["meta.json", "neighborhoods.json", "search.json", "places.json", "buildings.pmtiles"]
 
 pytestmark = pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
 needs_tippecanoe = pytest.mark.skipif(
@@ -78,24 +77,15 @@ def test_publish_deletes_an_old_places_json_before_copying_the_new_one(tmp_path)
     assert (target / "places.json").read_text(encoding="utf-8") == "new places.json"
 
 
-def test_publish_copies_bridge_csv_with_the_other_files(tmp_path):
+def test_publish_copies_exactly_the_files_the_app_serves_and_not_the_bridge_file(tmp_path):
     bundle, target = tmp_path / "bundle", tmp_path / "public"
     fake_bundle(bundle)
+    (bundle / "bridge.csv").write_text("a pipeline artifact the site does not serve", encoding="utf-8")
     run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
     assert run.returncode == 0, run.stderr
-    assert (target / "bridge.csv").read_text(encoding="utf-8") == "new bridge.csv"
     assert sorted(tree(target)) == sorted(
         PUBLISHED + ["timelines/mission.json", "timelines/castro-upper-market.json"])
-
-
-def test_publish_deletes_an_old_bridge_csv_before_copying_the_new_one(tmp_path):
-    bundle, target = tmp_path / "bundle", tmp_path / "public"
-    fake_bundle(bundle)
-    target.mkdir()
-    (target / "bridge.csv").write_text("old", encoding="utf-8")
-    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
-    assert run.returncode == 0, run.stderr
-    assert (target / "bridge.csv").read_text(encoding="utf-8") == "new bridge.csv"
+    assert not (target / "bridge.csv").exists()
 
 
 def test_publish_deletes_the_old_files_there_first(tmp_path):
@@ -170,16 +160,6 @@ def test_publish_of_another_area_refuses_names_both_and_leaves_the_target_untouc
     assert "san-francisco" in run.stderr and "mission" in run.stderr
     assert "ALLOW_AREA_CHANGE=1" in run.stderr
     assert tree(target) == before
-
-
-def test_publish_of_another_area_leaves_the_published_bridge_csv_alone(tmp_path):
-    bundle, target = tmp_path / "bundle", tmp_path / "public"
-    fake_bundle(bundle, area="mission")
-    published_area_dir(target, {"area": "san-francisco"})
-    (target / "bridge.csv").write_text("the city bridge", encoding="utf-8")
-    run = make("publish", BUNDLE_DIR=bundle, PUBLISH_DIR=target)
-    assert run.returncode != 0 and "ALLOW_AREA_CHANGE=1" in run.stderr
-    assert (target / "bridge.csv").read_text(encoding="utf-8") == "the city bridge"
 
 
 def test_publish_of_another_area_goes_ahead_with_allow_area_change(tmp_path):
@@ -312,12 +292,6 @@ def test_the_makefile_header_names_the_two_things_make_does_not_install():
     assert "brew install tippecanoe" in text and "system" in text
     assert "pip install -r requirements.txt" in text
     assert "by hand" not in text
-
-
-def test_the_makefile_header_names_bridge_csv_among_the_files_publish_copies():
-    lines = makefile_header()
-    [start] = [i for i, line in enumerate(lines) if line.startswith("#   make publish ")]
-    assert "bridge.csv" in " ".join(lines[start:start + 3])
 
 
 def test_the_makefile_header_names_places_json_among_the_files_bundle_and_publish_handle():

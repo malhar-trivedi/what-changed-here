@@ -20,8 +20,7 @@ const SOURCES = [
 
 /**
  * The credits chip at the bottom right of the screen: the three sources on one line that is always there, and a button
- * that opens a card about the data, with a link to the bridge file. The card opens upward over the map. Escape and a
- * press anywhere outside close it.
+ * that opens a card about the data. The card opens upward over the map. Escape and a press anywhere outside close it.
  */
 export function Credits({ registryAsOf, overtureRelease }: Props) {
   const [open, setOpen] = useState(false);
@@ -85,13 +84,6 @@ export function Credits({ registryAsOf, overtureRelease }: Props) {
           <p>
             {"Registration dates are registrations, not openings. The dots show Overture's current places and ignore the year."}
           </p>
-          <p className="credits-download">
-            {/* Under the base path of the site: a link that starts with a slash would miss it on GitHub Pages. */}
-            <a className="credits-link" href={`${import.meta.env.BASE_URL}data/bridge.csv`} download>
-              Download the bridge file (CSV)
-            </a>
-          </p>
-          <p className="credits-note">It links each registry business id to the Overture building and place ids.</p>
         </section>
       )}
     </div>

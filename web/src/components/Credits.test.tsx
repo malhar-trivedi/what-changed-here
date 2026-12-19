@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import { Credits } from './Credits';
 
@@ -51,7 +51,7 @@ describe('Credits', () => {
       expect(aboutButton()).toHaveAttribute('aria-expanded', 'false');
       expect(aboutButton()).not.toHaveAttribute('aria-controls');
       expect(screen.queryByRole('region', { name: 'About this data' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('link', { name: 'Download the bridge file (CSV)' })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Basemap: OpenFreeMap/)).not.toBeInTheDocument();
     });
 
     it('is not a complementary region, which the building panel and the place card own', () => {
@@ -77,8 +77,6 @@ describe('Credits', () => {
         'Buildings, places and addresses: Overture Maps Foundation, release 2026-11-18.0. Overture includes OpenStreetMap data, © OpenStreetMap contributors, available under the ODbL.',
         'Basemap: OpenFreeMap, © OpenMapTiles, © OpenStreetMap contributors.',
         "Registration dates are registrations, not openings. The dots show Overture's current places and ignore the year.",
-        'Download the bridge file (CSV)',
-        'It links each registry business id to the Overture building and place ids.',
       ]);
     });
 
@@ -87,20 +85,6 @@ describe('Credits', () => {
       const card = openCard();
       expect(card).toHaveTextContent('as of 2027-01-02.');
       expect(card).toHaveTextContent('release 2027-03-04.5.');
-    });
-
-    it('offers the bridge file as a download from under the base path of the site', () => {
-      renderCredits();
-      const link = within(openCard()).getByRole('link', { name: 'Download the bridge file (CSV)' });
-      expect(link).toHaveAttribute('href', `${import.meta.env.BASE_URL}data/bridge.csv`);
-      expect(link).toHaveAttribute('download');
-    });
-
-    it('follows the configured base url, since the site is served under a sub-path', () => {
-      vi.stubEnv('BASE_URL', '/atlas/');
-      renderCredits();
-      const link = within(openCard()).getByRole('link', { name: 'Download the bridge file (CSV)' });
-      expect(link).toHaveAttribute('href', '/atlas/data/bridge.csv');
     });
 
     it('closes on the button again', () => {
@@ -114,10 +98,9 @@ describe('Credits', () => {
 
     it('closes on Escape and gives the focus back to the button', () => {
       renderCredits();
-      const card = openCard();
-      const download = within(card).getByRole('link', { name: 'Download the bridge file (CSV)' });
-      download.focus();
-      expect(download).toHaveFocus();
+      openCard();
+      aboutButton().focus();
+      expect(aboutButton()).toHaveFocus();
       act(() => {
         press('Escape');
       });
@@ -176,7 +159,6 @@ describe('Credits', () => {
     it('stays open for a press inside the card and on the line, so a link can be followed', () => {
       renderCredits();
       const card = openCard();
-      fireEvent.pointerDown(within(card).getByRole('link', { name: 'Download the bridge file (CSV)' }));
       fireEvent.pointerDown(card);
       fireEvent.pointerDown(screen.getByRole('link', { name: 'DataSF' }));
       expect(screen.getByRole('region', { name: 'About this data' })).toBeInTheDocument();

@@ -112,11 +112,11 @@ def test_the_build_job_runs_on_ubuntu_latest():
 
 
 @pytest.mark.parametrize("uses", [
-    "actions/checkout@v4",
-    "actions/setup-node@v4",
-    "actions/configure-pages@v5",
-    "actions/upload-pages-artifact@v3",
-    "actions/deploy-pages@v4",
+    "actions/checkout@v7",
+    "actions/setup-node@v7",
+    "actions/configure-pages@v6",
+    "actions/upload-pages-artifact@v5",
+    "actions/deploy-pages@v5",
 ])
 def test_each_action_is_used_at_the_planned_major_tag(uses):
     assert f"uses: {uses}" in [re.sub(r"^- ", "", line.strip()) for line in lines()]
@@ -130,7 +130,7 @@ def test_no_other_action_is_used_and_every_one_is_pinned_to_a_major_tag():
 
 
 def test_setup_node_uses_node_24_and_caches_npm_on_the_web_lockfile():
-    node = stripped(children("      - uses: actions/setup-node@v4"))
+    node = stripped(children("      - uses: actions/setup-node@v7"))
     assert node[0] == "with:"
     assert set(node[1:]) == {
         "node-version: 24", "cache: npm", "cache-dependency-path: web/package-lock.json"}
@@ -150,7 +150,7 @@ def test_the_build_gets_the_repository_name_as_its_base_path():
 
 
 def test_the_artifact_is_web_dist():
-    upload = stripped(children("      - uses: actions/upload-pages-artifact@v3"))
+    upload = stripped(children("      - uses: actions/upload-pages-artifact@v5"))
     assert upload == ["with:", "path: web/dist"]
 
 
@@ -158,12 +158,12 @@ def test_the_build_steps_come_in_the_order_checkout_node_install_build_configure
     uses_and_runs = [line.strip() for line in children("  build:")
                      if line.strip().startswith("- ")]
     assert uses_and_runs == [
-        "- uses: actions/checkout@v4",
-        "- uses: actions/setup-node@v4",
+        "- uses: actions/checkout@v7",
+        "- uses: actions/setup-node@v7",
         "- run: npm ci",
         "- run: npm run build",
-        "- uses: actions/configure-pages@v5",
-        "- uses: actions/upload-pages-artifact@v3",
+        "- uses: actions/configure-pages@v6",
+        "- uses: actions/upload-pages-artifact@v5",
     ]
 
 
@@ -181,7 +181,7 @@ def test_the_deploy_job_uses_the_github_pages_environment_with_the_page_url():
 
 def test_the_deploy_job_deploys_with_a_step_whose_id_is_deployment():
     steps = stripped(children("    steps:", within=children("  deploy:")))
-    assert steps == ["- id: deployment", "uses: actions/deploy-pages@v4"]
+    assert steps == ["- id: deployment", "uses: actions/deploy-pages@v5"]
 
 
 # ---- what the workflow must not do ------------------------------------------------------------

@@ -19,3 +19,13 @@ __pycache__/
 
 # Editor swap files.
 *.swp
+
+# Kept on the author's disk, not in the repository: notes and plans, the feasibility experiment, the web-search
+# pilot and the bridge file (build/bundle/bridge.csv is the pipeline's copy).
+docs/*.md
+feasibility.sql
+run.py
+results/
+scripts/enrich_pilot.py
+tests/test_enrich_pilot.py
+web/public/data/bridge.csv

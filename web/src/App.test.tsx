@@ -1878,17 +1878,6 @@ describe('App', () => {
       expect(card).toHaveTextContent('Overture Maps Foundation, release 2026-11-18.0.');
     });
 
-    it('links the bridge file from under the base path of the site', async () => {
-      vi.stubEnv('BASE_URL', '/atlas/');
-      stubData();
-      render(<App />);
-      await screen.findByRole('slider', { name: 'Year' });
-      fireEvent.click(aboutButton());
-      const link = screen.getByRole('link', { name: 'Download the bridge file (CSV)' });
-      expect(link).toHaveAttribute('href', '/atlas/data/bridge.csv');
-      expect(link).toHaveAttribute('download');
-    });
-
     it('closes before the building panel does on Escape: the first Escape shuts the card, the second the panel', async () => {
       stubData();
       render(<App />);

@@ -8,7 +8,7 @@
 #   make tiles    turn build/bundle/buildings.geojsonl into build/bundle/buildings.pmtiles with
 #                 tippecanoe (run make bundle first; make bundle deletes a stale pmtiles file)
 #   make publish  copy the files the app serves (meta.json, neighborhoods.json, search.json,
-#                 places.json, buildings.pmtiles, bridge.csv, timelines/) into PUBLISH_DIR
+#                 places.json, buildings.pmtiles, timelines/) into PUBLISH_DIR
 #                 (default web/public/data), after deleting the old ones there; needs make bundle
 #                 tiles first. This replaces the data the app is running on, so point PUBLISH_DIR
 #                 elsewhere to try it out. It refuses to put one area over another (the Mission
@@ -47,9 +47,8 @@ ALLOW_AREA_CHANGE ?=
 REGISTRY_URL ?= https://data.sfgov.org/api/views/g8m3-pdis/rows.csv?accessType=DOWNLOAD
 # Set to 1 to let make registry replace a data/registry.csv that is already there.
 REGISTRY_FORCE ?=
-# What the app loads from PUBLISH_DIR besides the timelines/ directory, and the bridge file the
-# credits link to.
-PUBLISHED_FILES = meta.json neighborhoods.json search.json places.json buildings.pmtiles bridge.csv
+# What the app loads from PUBLISH_DIR besides the timelines/ directory.
+PUBLISHED_FILES = meta.json neighborhoods.json search.json places.json buildings.pmtiles
 # Files of the single-file layout that publish deletes from PUBLISH_DIR.
 OLD_PUBLISHED_FILES = buildings.geojson timelines.json
 # The file prefix of the area, from scripts/areas.py (expanded only where it is used).
