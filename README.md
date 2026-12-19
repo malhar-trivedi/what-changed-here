@@ -1,8 +1,8 @@
 # What Changed Here
+  
+Historical records of business in San Francisco over the years laid out on map. For each year it shows history of business opened or closed. It is built by joining the city's business registry to Overture Maps buildings and places.
 
-A map of San Francisco where a year slider (2014 to 2026) shows, building by building, which businesses were registered and which closed, built by joining the city's business registry to Overture Maps buildings and places.
-
-**Live site:** https://malhar-trivedi.github.io/what-changed-here/ · **Repo:** this one
+**Live site:** https://malhar-trivedi.github.io/what-changed-here/ 
 
 ![The map at Oracle Park in 2020: buildings colored by what changed, Overture places as dots, and the businesses registered at the selected building on the right](docs/screenshot.jpg)
 
@@ -12,10 +12,11 @@ Drag the slider (or press play) and the buildings change color: teal where a bus
 
 ## Why this idea
 
-Overture Maps gives the physical city (buildings, places, addresses) as a snapshot. San Francisco's open business registry gives time: when each business registered and when it closed, with an address. Each lacks what the other has, and joined on the building they answer a question neither can alone: what changed on this block? That is useful to residents, local reporters, small-business advocates, and anyone deciding where to open a shop. It was also an idea I could test before building it: on the Mission, 98.9% of registry rows land in an Overture building, but the registry's history is only reliable from about 2013, so the slider starts in 2014. This is a view of recent change, not a history of decades.
+Google Maps and other maps are able to tell you which business are open now but it doesn't tell you what was here before. It uses Overture Maps and San Francisco's open business registry and combines them on a single map.  
+    
+Each lacks what the other has, and joined on the building they answer a question neither can alone: what changed on this block? That is useful to residents, local reporters, small-business advocates, and anyone deciding where to open a shop.
 
 ## How it works
-
 `make bundle` joins about 292,000 registry rows to Overture buildings by point-in-footprint, else the nearest building within 15 m (98.0% of usable rows match: 286,200 registrations in 62,052 buildings). It links open businesses to Overture places only when the name matches closely, or less closely with an agreeing address, and writes a static bundle: vector tiles of the buildings, one timeline file per neighborhood, an address index, and the places. The web app (React, MapLibre) is a static site with no backend; a building click loads only its neighborhood's file. The first screen needs about 4 MB of tiles, plus 2.1 MB (compressed) for the dots.
 
 ## Decisions and trade-offs
@@ -28,8 +29,6 @@ Overture Maps gives the physical city (buildings, places, addresses) as a snapsh
 
 ## Cuts and rough edges
 
-- No phone layout: desktop only. On windows narrower than 1,104 px and shorter than about 690 px, the opening hint covers the top of the legend until the first building is selected.
-- The app does not yet say on screen that the registry is reliable only from about 2013 and that closures are recorded late; this README and the notes do.
 - 62% of the Mission's registrations have no business type; a name-based labeling prototype was tried and left out.
 - Address search only, no business-name search.
 - Late closures are not corrected, and Overture's data problems are not cleaned (some landmarks are misplaced; places on one point are stepped through on the card, not separated).
@@ -37,7 +36,8 @@ Overture Maps gives the physical city (buildings, places, addresses) as a snapsh
 
 ## How it was built and checked
 
-Built with Claude Code: a plan per milestone, then for each task a fresh implementer and a fresh reviewer, and at the end of a milestone a whole-branch review with a fix-and-re-review loop. Behaviors were written test-first (more than 600 pipeline tests and more than 1,200 web tests, plus a contract check of the real bundle). The reviews and real-data checks found real problems the tests had missed: a failed tile file left a silently empty map; a call to a private MapLibre method would have killed the whole map if it vanished; real phone numbers were not in the format the contract assumed.
+Used Claude Code to brainstorm plan and write code. Plan was broken down in milestones.  
+After each milestone completion  a review and tests determined what needed to be fix. The important issues were triaged and fixed before moving to next milestone.  Behaviors were written test-first (more than 600 pipeline tests and more than 1,200 web tests, plus a contract check of the real bundle). The reviews and real-data checks found real problems the tests had missed: a failed tile file left a silently empty map; a call to a private MapLibre method would have killed the whole map if it vanished; real phone numbers were not in the format the contract assumed.
 
 ## Run it
 
